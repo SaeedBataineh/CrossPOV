@@ -29,8 +29,11 @@ pub const VALORANT_EXE: &str = "VALORANT-Win64-Shipping.exe";
 /// Seconds of the clip before the round's first kill and after its last.
 const BEFORE_MS: u64 = 6_000;
 const AFTER_MS: u64 = 4_000;
-/// The pieces need room: no match recording with less free than this.
-const MIN_FREE_BYTES: u64 = 20_000_000_000;
+/// Room the pieces need to start: 45 minutes at the bitrate, plus this.
+const SPARE_BYTES: u64 = 2_000_000_000;
+/// Once recording, it only stops below this (its own pieces use space, and
+/// stopping mid-match would lose the rest of the match's auto-clips).
+const LAST_BYTES: u64 = 2_000_000_000;
 /// Pieces are deleted after this long even if no match data came.
 const KEEP_PIECES: Duration = Duration::from_secs(3 * 3600);
 
@@ -39,22 +42,51 @@ pub fn session_dir(work: &Path) -> PathBuf {
 }
 
 /// Where the recorder should write the pieces now, if at all: auto-clip on,
-/// playing VALORANT, and room on the drive.
-pub fn wanted_session(work: &Path, settings: &Settings, game: Option<&Game>) -> Option<PathBuf> {
+/// playing VALORANT, and room on the drive. `recording`: it already is (then
+/// it only stops when the drive is nearly full).
+pub fn wanted_session(work: &Path, settings: &Settings, game: Option<&Game>, recording: bool) -> Option<PathBuf> {
     let valorant = game.is_some_and(|g| g.exe.eq_ignore_ascii_case(VALORANT_EXE));
-    (settings.auto_clip && !settings.auto_clip_kills.is_empty() && valorant && enough_room(work)).then(|| session_dir(work))
+    if !(settings.auto_clip && !settings.auto_clip_kills.is_empty() && valorant) {
+        return None;
+    }
+    let need = if recording { LAST_BYTES } else { needed_bytes(ffmpeg::bitrate_kbps(settings)) };
+    match free_bytes(work) {
+        Some(free) if free < need => {
+            if !recording || free < LAST_BYTES {
+                note_low_space(free, need);
+            }
+            None
+        }
+        _ => Some(session_dir(work)),
+    }
 }
 
-/// Free space on `path`'s drive is at least MIN_FREE_BYTES (checked at most
-/// every 5 minutes).
-fn enough_room(path: &Path) -> bool {
+/// 45 minutes at `kbps` (video and sound), plus spare room.
+fn needed_bytes(kbps: u32) -> u64 {
+    (u64::from(kbps) + 320) * 1000 / 8 * 45 * 60 + SPARE_BYTES
+}
+
+/// Says (once in a while) why the match isn't recorded.
+fn note_low_space(free: u64, need: u64) {
     use std::sync::Mutex;
     use std::time::Instant;
-    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    static SAID: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.is_none_or(|t| t.elapsed() > Duration::from_secs(1800)) {
+        *said = Some(Instant::now());
+        crate::trail(&format!("auto-clip: {:.1} GB free, needs {:.1} GB: not recording the match for auto-clips", free as f64 / 1e9, need as f64 / 1e9));
+    }
+}
+
+/// Free space on `path`'s drive (looked up at most every minute).
+fn free_bytes(path: &Path) -> Option<u64> {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static LAST: Mutex<Option<(Instant, Option<u64>)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, ok)) = *last {
-        if at.elapsed() < Duration::from_secs(300) {
-            return ok;
+    if let Some((at, free)) = *last {
+        if at.elapsed() < Duration::from_secs(60) {
+            return free;
         }
     }
     let disks = sysinfo::Disks::new_with_refreshed_list().ok();
@@ -64,13 +96,8 @@ fn enough_room(path: &Path) -> bool {
         .filter(|d| path.starts_with(d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| d.available_space());
-    // Unknown: assume there's room (the recorder copes with a full drive).
-    let ok = free.is_none_or(|f| f >= MIN_FREE_BYTES);
-    if !ok {
-        crate::trail("auto-clip: less than 20 GB free, not recording the match for auto-clips");
-    }
-    *last = Some((Instant::now(), ok));
-    ok
+    *last = Some((Instant::now(), free));
+    free
 }
 
 /// A recorded piece and the wall-clock time it covers (ms since 1970).
@@ -332,6 +359,13 @@ mod tests {
             players: vec![MatchPlayer { puuid: "me".into(), name: "Me".into(), tag: "1".into(), agent: "Jett".into(), ..Default::default() }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn room_needed_follows_the_bitrate() {
+        let gb = |b: u64| b as f64 / 1e9;
+        assert!((gb(needed_bytes(25_000)) - 10.5).abs() < 0.2, "25 Mbps: {}", gb(needed_bytes(25_000)));
+        assert!((gb(needed_bytes(50_000)) - 19.0).abs() < 0.2, "50 Mbps: {}", gb(needed_bytes(50_000)));
     }
 
     #[test]

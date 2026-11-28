@@ -302,6 +302,7 @@ impl Recorder {
         }
 
         let encoder = ffmpeg::resolve_encoder(settings.encoder, detected);
+        let session_on = inner.obs.as_ref().is_some_and(|o| o.lock().unwrap_or_else(|e| e.into_inner()).profile.session_dir.is_some());
         let profile = crate::obs::Profile {
             encoder,
             hevc: settings.codec == crate::settings::Codec::H265,
@@ -310,7 +311,7 @@ impl Recorder {
             format: container_ext(settings.format),
             separate_tracks: settings.microphone && settings.separate_tracks,
             replay_dir: self.work_dir.join("obs-replays"),
-            session_dir: crate::autoclip::wanted_session(&self.work_dir, &settings, game.as_ref()),
+            session_dir: crate::autoclip::wanted_session(&self.work_dir, &settings, game.as_ref(), session_on),
         };
         // The recorder running, with these encoder settings?
         if let Some(obs) = inner.obs.clone() {
@@ -320,7 +321,12 @@ impl Recorder {
                 drop(o);
                 inner.obs = None;
             } else if o.profile != profile {
-                crate::trail("recording: encoder settings changed");
+                let only_session = crate::obs::Profile { session_dir: profile.session_dir.clone(), ..o.profile.clone() } == profile;
+                crate::trail(match (only_session, profile.session_dir.is_some()) {
+                    (true, true) => "recording: recording the match for auto-clips",
+                    (true, false) => "recording: stopped recording the match for auto-clips",
+                    _ => "recording: encoder settings changed",
+                });
                 let title = game.as_ref().map(|g| crate::obs::window_names(g.hwnd).0).unwrap_or_default();
                 if let Err(e) = o.set_profile(profile.clone(), &title) {
                     crate::trail(&format!("recording: the recorder couldn't change settings ({e}); restarting it"));
