@@ -26,9 +26,15 @@ use crate::{
 };
 
 pub const VALORANT_EXE: &str = "VALORANT-Win64-Shipping.exe";
-/// Seconds of the clip before the round's first kill and after its last.
-const BEFORE_MS: u64 = 6_000;
-const AFTER_MS: u64 = 4_000;
+/// Seconds of the clip before the round's first kill and after its last
+/// (loading takes a little longer or shorter from match to match).
+const BEFORE_MS: u64 = 10_000;
+const AFTER_MS: u64 = 6_000;
+/// The match data's start is about when agent select begins; its kill times
+/// count from about this much later (streamer VODs measured 74 and 87 s,
+/// which include their stream delay). Clips without it showed the round
+/// before.
+const MATCH_CLOCK_LATE_MS: u64 = 78_000;
 /// Room the pieces need to start: 45 minutes at the bitrate, plus this.
 const SPARE_BYTES: u64 = 2_000_000_000;
 /// Once recording, it only stops below this (its own pieces use space, and
@@ -113,7 +119,8 @@ fn ms(t: SystemTime) -> u64 {
 }
 
 /// The pieces, oldest first. Each starts when its file was made and ends
-/// where the next starts (the last one: when it was last written).
+/// when it was last written (or where the next starts, if that's sooner:
+/// the last piece of one play session must not seem to run into the next).
 pub fn pieces(dir: &Path) -> Vec<Piece> {
     let mut files: Vec<(PathBuf, u64, u64)> = fs::read_dir(dir)
         .map(|it| {
@@ -132,7 +139,7 @@ pub fn pieces(dir: &Path) -> Vec<Piece> {
     files
         .into_iter()
         .enumerate()
-        .map(|(i, (path, start, modified))| Piece { path, start_ms: start, end_ms: starts.get(i + 1).copied().unwrap_or(modified).max(start) })
+        .map(|(i, (path, start, modified))| Piece { path, start_ms: start, end_ms: starts.get(i + 1).copied().map_or(modified, |next| next.min(modified)).max(start) })
         .collect()
 }
 
@@ -151,9 +158,14 @@ fn started_ms(m: &MatchSummary) -> Option<u64> {
     Some((t.unix_timestamp_nanos() / 1_000_000) as u64)
 }
 
+/// On this PC's clock, when the match data's kill and round times count from.
+fn clock_zero(m: &MatchSummary) -> Option<u64> {
+    started_ms(m).map(|s| s + MATCH_CLOCK_LATE_MS)
+}
+
 /// Your rounds with a kill count in `wanted` (e.g. [3, 4, 5]).
 pub fn multikills(m: &MatchSummary, me: &str, wanted: &[u32]) -> Vec<Moment> {
-    let Some(start) = started_ms(m) else { return Vec::new() };
+    let Some(start) = clock_zero(m) else { return Vec::new() };
     let mut rounds: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
     for k in m.kills.iter().filter(|k| k.killer == me && k.victim != me) {
         rounds.entry(k.round).or_default().push(k.at_ms);
@@ -170,7 +182,7 @@ pub fn multikills(m: &MatchSummary, me: &str, wanted: &[u32]) -> Vec<Moment> {
 
 /// The round (1 = first) being played at wall-clock `at`.
 pub fn round_at(m: &MatchSummary, at: u64) -> Option<u32> {
-    let start = started_ms(m)?;
+    let start = clock_zero(m)?;
     if at < start || at > start + m.length_ms + 60_000 {
         return None;
     }
@@ -235,7 +247,7 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
         }
     }
     // Done with this match: its pieces (and older ones) go.
-    if let Some(end) = started_ms(m).map(|s| s + m.length_ms) {
+    if let Some(end) = clock_zero(m).map(|s| s + m.length_ms) {
         for p in all.iter().filter(|p| p.end_ms <= end) {
             let _ = fs::remove_file(&p.path);
         }
@@ -249,6 +261,25 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
 fn clip_moment(m: &MatchSummary, moment: &Moment, agent: &str, pieces: &[Piece], settings: &Settings, clip_root: &Path, ffmpeg: &Path) -> Result<ClipInfo, String> {
     let mut zero = |p: &Path| start_of(ffmpeg, p);
     let list = cut_list(pieces, moment.start_ms, moment.end_ms, &mut zero).ok_or("not recorded (CrossPOV wasn't recording then)")?;
+    // The times used, to check the clip lines up: the match's start, where
+    // the clip starts on this PC's clock, and the cut list.
+    let clock = |ms: u64| {
+        time::OffsetDateTime::from_unix_timestamp((ms / 1000) as i64)
+            .ok()
+            .map(|t| t.to_offset(time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)))
+            .and_then(|t| t.format(time::macros::format_description!("[hour]:[minute]:[second]")).ok())
+            .unwrap_or_default()
+    };
+    let first_round = m.rounds.iter().find(|r| r.index == 0).and_then(|r| r.start_ms).unwrap_or(0);
+    crate::trail(&format!(
+        "auto-clip: R{} times: match start {} (round 1 at +{} s), clip {}-{}, {}",
+        moment.round,
+        clock(started_ms(m).unwrap_or(0)),
+        first_round / 1000,
+        clock(moment.start_ms),
+        clock(moment.end_ms),
+        list.replace('\n', " ").chars().take(240).collect::<String>()
+    ));
     let dir = clip_root.join(MY_CLIPS);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let when = time::OffsetDateTime::from_unix_timestamp((moment.start_ms / 1000) as i64)
@@ -371,7 +402,7 @@ mod tests {
     #[test]
     fn finds_the_chosen_multikills() {
         let m = game();
-        let start = started_ms(&m).unwrap();
+        let start = clock_zero(&m).unwrap();
         let three = multikills(&m, "me", &[3, 4, 5]);
         assert_eq!(three, vec![Moment { round: 2, kills: 3, start_ms: start + 120_000 - BEFORE_MS, end_ms: start + 130_000 + AFTER_MS }]);
         let twos: Vec<u32> = multikills(&m, "me", &[2]).iter().map(|k| k.round).collect();
@@ -384,7 +415,8 @@ mod tests {
     #[test]
     fn knows_the_round_at_a_time() {
         let m = game();
-        let start = started_ms(&m).unwrap();
+        let start = clock_zero(&m).unwrap();
+        assert_eq!(started_ms(&m).unwrap() + 78_000, start, "kill times count from ~78 s after the match data's start");
         assert_eq!(round_at(&m, start + 50_000), Some(1));
         assert_eq!(round_at(&m, start + 150_000), Some(2));
         assert_eq!(round_at(&m, start + 250_000), Some(3));
