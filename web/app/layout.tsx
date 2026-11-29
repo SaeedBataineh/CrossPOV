@@ -3,20 +3,26 @@ import { Archivo, Inter } from "next/font/google";
 import { SiteNav } from "@/components/SiteNav";
 import { LegalFooter } from "@/components/LegalFooter";
 import { RevealObserver } from "@/components/RevealObserver";
+import { DESCRIPTION, PREVIEW } from "@/lib/preview";
 import "./globals.css";
 
 // Archivo with its width axis, so headlines can run expanded (font-stretch: 125%).
 const archivo = Archivo({ subsets: ["latin"], variable: "--font-archivo", axes: ["wdth"], display: "swap" });
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
 
+
 export const metadata: Metadata = {
-  title: { default: "CrossPOV · Your play, and the streamer's view of it", template: "%s · CrossPOV" },
-  description:
-    "Free Windows app: press F9 to save a clip. In VALORANT, CrossPOV also gets the same fight from anyone in your match who was live on Twitch.",
+  metadataBase: new URL("https://crosspov.com"),
+  title: { default: "CrossPOV · Your play. Their view.", template: "%s · CrossPOV" },
+  description: DESCRIPTION,
   icons: { icon: "/favicon.svg" },
+  // How the link looks when shared (Discord, X, Slack, iMessage...).
+  openGraph: { type: "website", siteName: "CrossPOV", url: "/", title: "CrossPOV · Your play. Their view.", description: DESCRIPTION, images: [PREVIEW] },
+  twitter: { card: "summary_large_image", title: "CrossPOV · Your play. Their view.", description: DESCRIPTION, images: [PREVIEW] },
 };
 
-export const viewport: Viewport = { themeColor: "#09090b", colorScheme: "dark" };
+// Discord colours a shared link's embed stripe with theme-color: the app's blue.
+export const viewport: Viewport = { themeColor: "#3b9eff", colorScheme: "dark" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

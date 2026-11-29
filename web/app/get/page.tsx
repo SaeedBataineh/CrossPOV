@@ -4,8 +4,14 @@ import { MapImage } from "@/components/Art";
 import { AppHome } from "@/components/AppHome";
 import { DownloadButton, INSTALLER_URL } from "@/components/DownloadButton";
 import { LatestVersion } from "@/components/LatestVersion";
+import { PREVIEW } from "@/lib/preview";
 
-export const metadata: Metadata = { title: "Download" };
+export const metadata: Metadata = {
+  title: "Download",
+  description: "Get CrossPOV for Windows 10 and 11. One free file, nothing to install, updates itself.",
+  openGraph: { type: "website", siteName: "CrossPOV", title: "Download CrossPOV for Windows", description: "One free file, nothing to install, updates itself.", url: "/get", images: [PREVIEW] },
+  twitter: { card: "summary_large_image", title: "Download CrossPOV for Windows", description: "One free file, nothing to install, updates itself.", images: [PREVIEW] },
+};
 
 export default function Download() {
   return (

@@ -1,6 +1,14 @@
 import type { Metadata } from "next";
+import { PREVIEW } from "@/lib/preview";
 
-export const metadata: Metadata = { title: "Privacy policy" };
+const ABOUT = "What CrossPOV stores on your PC, what it sends to its server, and what it never does.";
+
+export const metadata: Metadata = {
+  title: "Privacy policy",
+  description: ABOUT,
+  openGraph: { type: "website", siteName: "CrossPOV", title: "CrossPOV privacy policy", description: ABOUT, url: "/privacy", images: [PREVIEW] },
+  twitter: { card: "summary_large_image", title: "CrossPOV privacy policy", description: ABOUT, images: [PREVIEW] },
+};
 
 const CONTACT = "contact@crosspov.com";
 const UPDATED = "25 November 2026";
