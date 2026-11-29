@@ -4,7 +4,7 @@ export const DESCRIPTION =
 
 /** The preview image (1200x630). Bump ?v= when it changes, so Discord and others fetch the new one. */
 export const PREVIEW = {
-  url: "/og.png?v=2",
+  url: "/og.png?v=3",
   width: 1200,
   height: 630,
   alt: "CrossPOV: Your play. Their view. Your clip and the streamer's view of the same fight.",
