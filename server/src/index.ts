@@ -564,6 +564,32 @@ export function withSecurityHeaders(res: Response): Response {
   return out;
 }
 
+/** The policy with one page view's nonce allowed for inline scripts. */
+export function cspWithNonce(nonce: string): string {
+  return SECURITY_HEADERS["content-security-policy"].replace("script-src 'self'", `script-src 'self' 'nonce-${nonce}'`);
+}
+
+/**
+ * Website pages: the security headers, and for HTML a fresh nonce on every
+ * inline <script> (the Next.js site needs a few to start up) so the policy
+ * still blocks any inline script it didn't send. Other files pass through.
+ */
+export function secureSitePage(res: Response): Response {
+  const out = withSecurityHeaders(res);
+  if (!(out.headers.get("content-type") ?? "").includes("text/html") || typeof HTMLRewriter === "undefined") return out;
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  out.headers.set("content-security-policy", cspWithNonce(nonce));
+  // The page differs per view now, so it must not be stored in shared caches as-is.
+  out.headers.set("cache-control", "no-cache");
+  return new HTMLRewriter()
+    .on("script", {
+      element(el) {
+        if (!el.hasAttribute("src")) el.setAttribute("nonce", nonce);
+      },
+    })
+    .transform(out);
+}
+
 /** "https://crosspov.com//riot.txt" -> "https://crosspov.com/riot.txt"; null if nothing to change. */
 export function collapseSlashes(url: URL): string | null {
   const path = url.pathname.replace(/\/{2,}/g, "/");
@@ -589,10 +615,10 @@ export default {
     if (url.pathname.startsWith("/api/")) return handleApi(request, env, ctx);
     const dl = await downloadRedirect(url.pathname, env, ctx, request.headers.get("range"));
     if (dl) return dl;
-    // Everything else is the demo website. "//riot.txt" (as Riot's verifier asks for) serves "/riot.txt".
+    // Everything else is the website (the app's UI is the demo at /demo). "//riot.txt" (as Riot's verifier asks for) serves "/riot.txt".
     if (env.ASSETS) {
       const clean = collapseSlashes(url);
-      return withSecurityHeaders(await env.ASSETS.fetch(clean ? new Request(clean, request) : request));
+      return secureSitePage(await env.ASSETS.fetch(clean ? new Request(clean, request) : request));
     }
     return new Response("Not found", { status: 404 });
   },

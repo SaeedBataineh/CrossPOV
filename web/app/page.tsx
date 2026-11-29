@@ -4,11 +4,10 @@ import { AppHome } from "@/components/AppHome";
 import { BothSides } from "@/components/BothSides";
 import { BrandIcon } from "@/components/BrandIcon";
 import { DemoButton, DownloadButton } from "@/components/DownloadButton";
-import { latestVersion } from "@/lib/api";
+import { LatestVersion } from "@/components/LatestVersion";
 
-export default async function Home() {
-  const latest = await latestVersion();
-  const meta = `Free${latest ? ` · v${latest.version}` : ""} · Windows 10 and 11`;
+export default function Home() {
+  const meta = <>Free<LatestVersion /> · Windows 10 and 11</>;
 
   return (
     <>

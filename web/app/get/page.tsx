@@ -3,12 +3,11 @@ import { ArrowsClockwise, HardDrives, Package, ShieldWarning } from "@phosphor-i
 import { MapImage } from "@/components/Art";
 import { AppHome } from "@/components/AppHome";
 import { DownloadButton, INSTALLER_URL } from "@/components/DownloadButton";
-import { latestVersion } from "@/lib/api";
+import { LatestVersion } from "@/components/LatestVersion";
 
 export const metadata: Metadata = { title: "Download" };
 
-export default async function Download() {
-  const latest = await latestVersion();
+export default function Download() {
   return (
     <>
       <section aria-labelledby="dl-title" className="relative isolate overflow-hidden pt-32 pb-14 sm:pt-40">
@@ -26,7 +25,7 @@ export default async function Download() {
               <DownloadButton label="Download CrossPOV.exe" />
             </div>
             <p className="mt-4 text-[13px] text-zinc-500">
-              {latest ? `Version ${latest.version}${latest.date ? `, released ${latest.date}` : ""}` : "Newest version"} · Free · Windows 10 and 11
+              Newest version<LatestVersion prefix=": " withDate /> · Free · Windows 10 and 11
             </p>
             <p className="mt-6 text-[14px] text-zinc-400">
               Prefer a Start menu entry and an uninstaller?{" "}

@@ -11,7 +11,8 @@ export function LegalFooter() {
             <span className="wide text-[15px]">CrossPOV</span>
           </Link>
           <nav aria-label="Footer" className="flex flex-wrap gap-x-6 gap-y-2 text-[14px] text-zinc-400">
-            <Link href="/download" className="hover:text-white">Download</Link>
+            <Link href="/get" className="hover:text-white">Download</Link>
+            <a href="/demo" className="hover:text-white">Demo</a>
             <Link href="/privacy" className="hover:text-white">Privacy</Link>
             <a href="mailto:contact@crosspov.com" className="hover:text-white">contact@crosspov.com</a>
           </nav>

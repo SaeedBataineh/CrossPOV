@@ -1,13 +1,14 @@
 import type { NextConfig } from "next";
 
+/**
+ * Built as plain static pages (web/out) that the build lays over the demo
+ * app in dist/, served by the Cloudflare Worker. See scripts/build-site.mjs.
+ */
 const config: NextConfig = {
+  output: "export",
   devIndicators: false,
-  images: {
-    // Riot's own VALORANT art (maps and agents), served by valorant-api.com's media CDN.
-    remotePatterns: [{ protocol: "https", hostname: "media.valorant-api.com" }],
-    formats: ["image/avif", "image/webp"],
-    minimumCacheTTL: 60 * 60 * 24 * 7,
-  },
+  // No image server in a static site: Riot's map and agent art loads straight from its CDN.
+  images: { unoptimized: true },
 };
 
 export default config;

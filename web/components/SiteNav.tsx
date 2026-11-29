@@ -10,7 +10,7 @@ const LINKS = [
   { href: "/#both-sides", label: "Both sides" },
   { href: "/#specs", label: "Specs" },
   { href: "https://crosspov.com/demo", label: "Demo" },
-  { href: "/download", label: "Download" },
+  { href: "/get", label: "Download" },
   { href: "/privacy", label: "Privacy" },
 ];
 

@@ -107,7 +107,8 @@ One Worker serves the demo website and the API (`wrangler.jsonc`):
 | `GET /api/match/<region>/<id>` | A match by id |
 | `GET /api/match/<region>/<id>/streamers?me=<puuid>` | Players who were live on Twitch during the match, with VOD and offset |
 | `GET /api/match/<region>/<id>/channel?login=…&puuid=…` | Check a channel the user names for a player |
-| everything else | The demo website (the app's UI) |
+| `/demo` | The demo: the app's UI with sample data and a Riot ID lookup |
+| everything else | The website (`web/`, Next.js, exported as static pages by `scripts/build-site.mjs`) |
 
 Cloudflare rebuilds it on every push (`npm run build`, then `npx wrangler deploy`).
 Secrets, set in the Cloudflare dashboard (Settings → Variables and Secrets,
