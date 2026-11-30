@@ -22,7 +22,10 @@ from email.utils import parsedate_to_datetime
 os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 
 import requests
-from PIL import Image
+from PIL import Image, ImageFile
+
+# A preview cut short (see PARTIAL_BYTES) decodes as far as it goes; the rest is grey.
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -43,6 +46,13 @@ PREVIEW_CYCLE_MS = 5 * 60_000
 # select, a mode without a scoreboard) is looked at every other sweep until
 # one does. A match lasts many sweeps, so it's still seen well within it.
 RESTING_AFTER_MISSES = 3
+# Only the start of each preview is downloaded: the scoreboard is in the top
+# 8.5% and previews are baseline JPEGs, drawn from the top down. A ~130 KB
+# preview has the whole band within its first ~20 KB; this leaves room. If
+# the band didn't fit (a very detailed picture), the whole one is fetched.
+PARTIAL_BYTES = 40_960
+# What a truncated JPEG shows where its data ran out.
+TRUNCATED_FILL = (128, 128, 128)
 _local = threading.local()
 
 
@@ -63,9 +73,21 @@ def capture_time(headers, fetched_ms: int) -> tuple[int, int]:
     return fetched_ms - held, max(30_000, PREVIEW_CYCLE_MS - held)
 
 
-def hud_strip(data: bytes) -> Image.Image:
-    """Just the scoreboard band of a preview (keeps memory small during a sweep)."""
-    img = Image.open(io.BytesIO(data)).convert("RGB").resize((W, H))
+def band_complete(img: Image.Image) -> bool:
+    """Did the picture's data reach past the scoreboard band? A row a little
+    below it is all TRUNCATED_FILL if it didn't (a real picture never is)."""
+    y = min(img.height - 1, int(hud.BAND[3] * img.height) + 16)
+    px = img.load()
+    return any(px[x, y] != TRUNCATED_FILL for x in range(0, img.width, 8))
+
+
+def hud_strip(data: bytes) -> Image.Image | None:
+    """Just the scoreboard band of a preview (keeps memory small during a sweep),
+    or None if `data` (the start of a picture) ends before the band does."""
+    img = Image.open(io.BytesIO(data)).convert("RGB")
+    if not band_complete(img):
+        return None
+    img = img.resize((W, H))
     x0, y0, x1, y1 = (int(hud.BAND[0] * W), int(hud.BAND[1] * H), int(hud.BAND[2] * W), int(hud.BAND[3] * H))
     return img.crop((x0, y0, x1, y1))
 
@@ -88,7 +110,7 @@ def fetch(stream: dict, seen: dict[str, dict]):
     if last.get("etag"):
         ask["If-None-Match"] = last["etag"]
     try:
-        r = session.get(url, timeout=15, headers=ask)
+        r = session.get(url, timeout=15, headers={**ask, "Range": f"bytes=0-{PARTIAL_BYTES - 1}"})
         if r.status_code == 304 and last.get("picture"):
             return stream, None, 0, 0, last["picture"], (last.get("modified"), last.get("etag"))
         if not r.ok or len(r.content) < 2000:
@@ -98,7 +120,13 @@ def fetch(stream: dict, seen: dict[str, dict]):
         if last.get("picture") == picture:
             return stream, None, 0, 0, picture, validators
         taken, uncertain = capture_time(r.headers, int(time.time() * 1000))
-        return stream, hud_strip(r.content), taken, uncertain, picture, validators
+        strip = hud_strip(r.content)
+        if strip is None and r.status_code == 206:
+            # The band didn't fit in the start: the whole picture after all.
+            whole = session.get(url, timeout=15)
+            if whole.ok and len(whole.content) >= 2000:
+                strip = hud_strip(whole.content)
+        return stream, strip, taken, uncertain, picture, validators
     except Exception:  # network trouble or a broken image: skip this stream
         return stream, None, 0, 0, None, (None, None)
 

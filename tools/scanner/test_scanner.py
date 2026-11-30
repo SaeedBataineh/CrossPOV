@@ -13,9 +13,12 @@ from store import Store
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def preview(path: str) -> bytes:
-    """A 1280x720 preview JPEG with a real HUD strip (from a stream) where the HUD sits."""
+def preview(path: str, noisy: bool = False) -> bytes:
+    """A 1280x720 preview JPEG with a real HUD strip (from a stream) where the HUD sits.
+    `noisy`: a busy picture below it, so the file is big like a real preview."""
     frame = Image.new("RGB", (scanner.W, scanner.H), (40, 60, 50))
+    if noisy:
+        frame = Image.merge("RGB", [Image.effect_noise((scanner.W, scanner.H), 90).point(lambda v, o=o: (v + o) % 256) for o in (0, 60, 120)])
     frame.paste(Image.open(path).convert("RGB"), (int(scanner.hud.BAND[0] * scanner.W), 0))
     out = io.BytesIO()
     frame.save(out, "JPEG", quality=95)
@@ -37,10 +40,15 @@ class FakeSession:
         self.pictures, self.asked = pictures, []
 
     def get(self, url, timeout=0, headers=None):
-        self.asked.append((url, dict(headers or {})))
-        if (headers or {}).get("If-Modified-Since") == MODIFIED:
+        headers = headers or {}
+        self.asked.append((url, dict(headers)))
+        if headers.get("If-Modified-Since") == MODIFIED:
             return FakeResponse(b"", 304)
-        return FakeResponse(self.pictures[url.split("/")[-1]], headers={"last-modified": MODIFIED})
+        data = self.pictures[url.split("/")[-1]]
+        if headers.get("Range", "").startswith("bytes=0-"):
+            end = int(headers["Range"].split("-")[1])
+            return FakeResponse(data[: end + 1], 206, headers={"last-modified": MODIFIED})
+        return FakeResponse(data, headers={"last-modified": MODIFIED})
 
 
 class SweepTest(unittest.TestCase):
@@ -57,15 +65,32 @@ class SweepTest(unittest.TestCase):
             self.assertEqual((first["new"], first["read"]), (1, 1))
             rows = store.between(0, 2**62)
             self.assertEqual([(r[0], r[4], r[5]) for r in rows], [("streamer", 10, 11)])
+            self.assertEqual(fake.asked[0][1], {"Range": f"bytes=0-{scanner.PARTIAL_BYTES - 1}"}, "only the start of the picture")
             # Same picture next sweep: asked "only if changed", 304, nothing downloaded, read or stored.
             again = scanner.sweep(None, store, pool, seen)
             self.assertEqual((again["new"], again["read"]), (0, 0))
-            self.assertEqual(fake.asked[-1][1], {"If-Modified-Since": MODIFIED})
+            self.assertEqual(fake.asked[-1][1]["If-Modified-Since"], MODIFIED)
             self.assertEqual(len(store.between(0, 2**62)), 1)
             # Stream gone offline: forgotten.
             with mock.patch.object(scanner, "live_valorant_streams", return_value=[]):
                 scanner.sweep(None, store, pool, seen)
             self.assertEqual(seen, {})
+
+
+class PartialTest(unittest.TestCase):
+    def test_the_band_is_read_from_the_start_of_a_preview_or_else_the_whole(self):
+        pic = preview(os.path.join(HERE, "testdata", "hud_10_11.png"), noisy=True)
+        self.assertGreater(len(pic), 200_000, "a busy picture, bigger than a real preview")
+        self.assertIsNone(scanner.hud_strip(pic[:3000]), "ends before the band does")
+        self.assertEqual(scanner.hud.read_scores(scanner.hud_strip(pic[:120_000]))[:2], (10, 11), "the start is enough")
+        streams = [{"user_login": "Busy", "user_id": "3", "thumbnail_url": "https://x.test/b-{width}x{height}"}]
+        fake = FakeSession({"b-1280x720": pic})
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d, ThreadPoolExecutor(2) as pool,                 mock.patch.object(scanner, "PARTIAL_BYTES", 3000),                 mock.patch.object(scanner, "live_valorant_streams", return_value=streams),                 mock.patch.object(scanner.requests, "Session", return_value=fake):
+            scanner._local.__dict__.clear()
+            store, seen = Store(os.path.join(d, "r.db")), {}
+            got = scanner.sweep(None, store, pool, seen)
+            self.assertEqual(got["read"], 1, "the band didn't fit in 3000 bytes: read from the whole picture")
+            self.assertEqual([h for _, h in fake.asked], [{"Range": "bytes=0-2999"}, {}])
 
 
 class RestingTest(unittest.TestCase):
