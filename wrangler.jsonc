@@ -27,6 +27,13 @@
   ],
   "workers_dev": true,
   "observability": { "enabled": true },
+  // Rate limits per visitor IP, shared by all of Cloudflare's servers at a
+  // location (the worker's own count is per instance). Costly: new Riot ID
+  // lookups (HenrikDev quota) and hand-linked channels (scanner VOD reads).
+  "ratelimits": [
+    { "name": "API_LIMIT", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } },
+    { "name": "COSTLY_LIMIT", "namespace_id": "1002", "simple": { "limit": 15, "period": 60 } }
+  ],
   // Never delete variables set in the Cloudflare dashboard on deploy.
   "keep_vars": true,
   // Pull-request branches deploy with `npx wrangler preview`, which needs this

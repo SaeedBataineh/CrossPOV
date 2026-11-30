@@ -204,9 +204,13 @@ jobs:
       - name: Build CrossPOV.exe and the installer (one compile)
         shell: pwsh
         env:
-          # Signs updates so installed apps accept them. Without the secret the build still works, just without update files.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          # Signs updates so installed apps accept them: whoever has this key can
+          # ship an update every copy installs. So only release runs get it (other
+          # pushes build without update files), never branch or pull request builds,
+          # where every npm and Cargo build script could read it. Set the
+          # TAURI_SIGNING_PRIVATE_KEY_PASSWORD secret once the key has a password.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ env.RELEASE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.RELEASE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
           # FFmpeg and yt-dlp are not inside the exe: it downloads them on first run and
           # only accepts these exact files (build.rs compiles in their SHA-256).
@@ -215,7 +219,7 @@ jobs:
             npx tauri build --features single-exe
           } else {
             if ($env:RELEASE -eq "true") { throw "Releases need the TAURI_SIGNING_PRIVATE_KEY secret, or installed apps can't update." }
-            Write-Host "::warning::TAURI_SIGNING_PRIVATE_KEY is not set, building without update files."
+            Write-Host "Not a release: building without update files (the signing key is only used for releases)."
             Set-Content src-tauri/no-updater.json '{"bundle":{"createUpdaterArtifacts":false}}'
             npx tauri build --features single-exe --config src-tauri/no-updater.json
           }
@@ -224,7 +228,7 @@ jobs:
           Copy-Item src-tauri/target/release/bundle/nsis/*.exe out/
           Copy-Item src-tauri/target/release/bundle/nsis/*.exe.sig out/ -ErrorAction SilentlyContinue
           if ($env:TAURI_SIGNING_PRIVATE_KEY) {
-            npx tauri signer sign --password "" out/CrossPOV.exe
+            npx tauri signer sign --password "$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD" out/CrossPOV.exe
             if (-not (Test-Path out/CrossPOV.exe.sig)) { throw "CrossPOV.exe was not signed" }
           }
           Get-ChildItem out | Format-Table Name, Length

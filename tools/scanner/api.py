@@ -20,7 +20,14 @@ GET  /health  -> reading counts (also signed)
 
 Requests must be signed: header X-CrossPOV-Time (unix seconds) and
 X-CrossPOV-Signature = hex HMAC-SHA256(key, "<time>.<method> <path>.<body>").
-Old or wrong signatures get 401. Only the CrossPOV server knows the key.
+Old, wrong or already-used signatures get 401. Only the CrossPOV server knows the key.
+
+This runs over plain HTTP, so bodies are sealed both ways (header
+X-CrossPOV-Enc: 1): AES-256-GCM with HMAC-SHA256(key, "crosspov-scanner-
+encryption-v1"), sent as base64(nonce || ciphertext+tag). A request body is
+tied to "req.<time>.<method> <path>", the answer to "res.<time>.<signature>"
+of its request, so neither can be read, changed or reused elsewhere. The
+signature covers the sealed body.
 
 Env: SCANNER_KEY, TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, CROSSPOV_DB,
      SCANNER_PORT (default 8787)
@@ -28,6 +35,7 @@ Env: SCANNER_KEY, TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, CROSSPOV_DB,
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -43,11 +51,14 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "scoreboard_poc"))
 
 import requests  # noqa: E402
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 
 from matcher import MAX_DELAY_MS, PREVIEW_AGE_MS, Reading, Round, match_streams  # noqa: E402
 from store import Store  # noqa: E402
 
-MAX_BODY = 64 * 1024
+MAX_BODY = 128 * 1024
+# Jobs queued or running at once; more answer "busy" (the server asks again later).
+MAX_JOBS = 24
 MAX_SKEW_S = 300
 MAX_CANDIDATES = 6
 RESULT_TTL_S = 6 * 3600
@@ -55,6 +66,46 @@ RESULT_TTL_S = 6 * 3600
 
 def signature(key: bytes, ts: str, method: str, path: str, body: bytes) -> str:
     return hmac.new(key, f"{ts}.{method} {path}.".encode() + body, hashlib.sha256).hexdigest()
+
+
+def seal_key(key: bytes) -> bytes:
+    return hmac.new(key, b"crosspov-scanner-encryption-v1", hashlib.sha256).digest()
+
+
+def seal(key: bytes, plain: bytes, aad: str) -> bytes:
+    nonce = os.urandom(12)
+    return base64.b64encode(nonce + AESGCM(seal_key(key)).encrypt(nonce, plain, aad.encode()))
+
+
+def unseal(key: bytes, blob: bytes, aad: str) -> bytes:
+    raw = base64.b64decode(blob.strip(), validate=True)
+    return AESGCM(seal_key(key)).decrypt(raw[:12], raw[12:], aad.encode())
+
+
+def request_aad(ts: str, method: str, path: str) -> str:
+    return f"req.{ts}.{method} {path}"
+
+
+def answer_aad(ts: str, sig: str) -> str:
+    return f"res.{ts}.{sig}"
+
+
+class Seen:
+    """Signatures already used, kept as long as they'd still pass the time check."""
+
+    def __init__(self):
+        self.until: dict[str, float] = {}
+        self.lock = threading.Lock()
+
+    def first_time(self, sig: str, now: float | None = None) -> bool:
+        now = now or time.time()
+        with self.lock:
+            if len(self.until) > 1000:
+                self.until = {k: t for k, t in self.until.items() if t >= now}
+            if self.until.get(sig, 0) >= now:
+                return False
+            self.until[sig] = now + 2 * MAX_SKEW_S
+            return True
 
 
 def check_signature(key: bytes, headers, method: str, path: str, body: bytes, now: float | None = None) -> bool:
@@ -90,6 +141,7 @@ class Matcher:
         self.examine = examine  # (login, start, rounds, teams, team) -> {"verdict", ...}
         self.results: dict[str, tuple[float, dict]] = {}
         self.lock = threading.Lock()
+        self.jobs = 0  # queued or running
         # Each job reads frames in parallel itself; a few jobs at once keeps streamers from queueing.
         self.pool = ThreadPoolExecutor(max_workers=4)
 
@@ -101,9 +153,19 @@ class Matcher:
             self.results = {k: v for k, v in self.results.items() if now - v[0] < RESULT_TTL_S}
             if mid in self.results:
                 return self.results[mid][1]
+            if self.jobs >= MAX_JOBS:
+                return {"status": "busy"}
             self.results[mid] = (now, {"status": "pending"})
-        self.pool.submit(self._run, mid, start, length, teams, rounds, events)
+            self.jobs += 1
+        self.pool.submit(self._counted, self._run, mid, start, length, teams, rounds, events)
         return {"status": "pending"}
+
+    def _counted(self, job, *args):
+        try:
+            job(*args)
+        finally:
+            with self.lock:
+                self.jobs -= 1
 
     def verify_request(self, body: dict) -> dict:
         """Is `login`'s stream this match (mode "check"), and how far is it shifted? Answered in the background like /match."""
@@ -121,8 +183,11 @@ class Matcher:
             now = time.time()
             if key in self.results:
                 return self.results[key][1]
+            if self.jobs >= MAX_JOBS:
+                return {"status": "busy"}
             self.results[key] = (now, {"status": "pending"})
-        self.pool.submit(self._run_verify, key, login, start, rounds, teams, team, events, mode)
+            self.jobs += 1
+        self.pool.submit(self._counted, self._run_verify, key, login, start, rounds, teams, team, events, mode)
         return {"status": "pending"}
 
     def _run_verify(self, key, login, start, rounds, teams, team, events, mode):
@@ -271,19 +336,35 @@ def _duration_s(d: str) -> int:
 
 
 def make_handler(key: bytes, matcher: Matcher, store: Store):
+    seen = Seen()
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "crosspov-scanner"
+        timeout = 20  # a client that stops sending mid-request is dropped
+        answer_to: str | None = None  # what a signed request's answer is sealed to
 
         def _send(self, code: int, body: dict):
             data = json.dumps(body).encode()
+            sealed = self.answer_to is not None
+            if sealed:
+                data = seal(key, data, self.answer_to)
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/plain" if sealed else "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 
         def _authed(self, body: bytes) -> bool:
-            if check_signature(key, self.headers, self.command, self.path, body):
+            sig = self.headers.get("X-CrossPOV-Signature", "")
+            ok = (
+                self.headers.get("X-CrossPOV-Enc") == "1"
+                and check_signature(key, self.headers, self.command, self.path, body)
+                # A GET has no sealed body (no nonce), so two health checks in
+                # the same second look alike; it only reads counts.
+                and (self.command == "GET" or seen.first_time(sig))
+            )
+            if ok:
+                self.answer_to = answer_aad(self.headers.get("X-CrossPOV-Time", ""), sig)
                 return True
             self._send(401, {"error": "unauthorized"})
             return False
@@ -292,7 +373,7 @@ def make_handler(key: bytes, matcher: Matcher, store: Store):
             if not self._authed(b""):
                 return
             if self.path == "/health":
-                return self._send(200, {"ok": True, **store.stats()})
+                return self._send(200, {"ok": True, "jobs": matcher.jobs, **store.stats()})
             self._send(404, {"error": "not found"})
 
         def do_POST(self):
@@ -305,7 +386,7 @@ def make_handler(key: bytes, matcher: Matcher, store: Store):
             if self.path not in ("/match", "/verify", "/links/lookup", "/links/save"):
                 return self._send(404, {"error": "not found"})
             try:
-                data = json.loads(body)
+                data = json.loads(unseal(key, body, request_aad(self.headers["X-CrossPOV-Time"], "POST", self.path)))
                 if self.path == "/links/lookup":
                     return self._send(200, {"links": store.links_for(list(data.get("puuids") or []))})
                 if self.path == "/links/save":
@@ -313,6 +394,8 @@ def make_handler(key: bytes, matcher: Matcher, store: Store):
                 self._send(200, matcher.request(data) if self.path == "/match" else matcher.verify_request(data))
             except (ValueError, KeyError, TypeError, AttributeError) as e:
                 self._send(400, {"error": f"bad request: {e}"[:200]})
+            except Exception:  # e.g. a body that doesn't unseal (cryptography's InvalidTag)
+                self._send(400, {"error": "bad request"})
 
         def log_message(self, fmt, *args):  # one short line per request
             print(f"{time.strftime('%H:%M:%S')} {self.command} {self.path} {args[1] if len(args) > 1 else ''}", flush=True)

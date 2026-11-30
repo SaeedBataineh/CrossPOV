@@ -16,7 +16,16 @@ import { scannerHealth, scannerLinks, scannerSaveLinks, scannerStreams, scannerV
 import { clientVersion, LATEST_JSON, outdated, parseLatest, type Latest } from "./appVersion.ts";
 import { checkChannel, findStreamers, isMainAccount, twitchAvatar, TwitchError, type TwitchEnv } from "./twitch.ts";
 
+/** A Workers Rate Limiting binding (wrangler.jsonc "ratelimits"). */
+interface RateLimit {
+  limit(o: { key: string }): Promise<{ success: boolean }>;
+}
+
 export interface Env extends TwitchEnv, ScannerEnv {
+  /** Requests per visitor IP, counted across Cloudflare's servers at each location. */
+  API_LIMIT?: RateLimit;
+  /** The same for requests that cost upstream quota or scanner time. */
+  COSTLY_LIMIT?: RateLimit;
   HENRIK_API_KEY?: string;
   /** Optional override, used by tests. */
   HENRIK_BASE?: string;
@@ -318,6 +327,37 @@ async function channel(region: string, id: string, url: URL, env: Env, ctx?: Exe
 const LIMIT_PER_MINUTE = 60;
 const hits = new Map<string, number[]>();
 
+/** Requests that spend HenrikDev quota on new names, or queue scanner work. */
+export function costly(pathname: string): boolean {
+  return pathname === "/api/latest-match" || pathname === "/api/recent-matches" || /^\/api\/match\/[^/]+\/[^/]+\/channel$/.test(pathname);
+}
+
+/**
+ * Over the limit? The in-memory count is per server instance (easily spread
+ * across many); Cloudflare's rate limiters count across a whole location.
+ * A limiter that fails lets the request through.
+ */
+async function overLimit(env: Env, ip: string, pathname: string): Promise<boolean> {
+  if (rateLimited(ip)) return true;
+  const over = async (l: RateLimit | undefined) => {
+    try {
+      return l ? !(await l.limit({ key: ip })).success : false;
+    } catch {
+      return false;
+    }
+  };
+  return (await over(env.API_LIMIT)) || (costly(pathname) && (await over(env.COSTLY_LIMIT)));
+}
+
+/** The scanner's health, asked at most every 30 s per instance (health isn't rate limited). */
+let scannerHealthCache: { at: number; value: unknown } | null = null;
+async function cachedScannerHealth(env: Env): Promise<unknown> {
+  if (scannerHealthCache && Date.now() - scannerHealthCache.at < 30_000) return scannerHealthCache.value;
+  const value = await scannerHealth(env);
+  scannerHealthCache = { at: Date.now(), value };
+  return value;
+}
+
 export function rateLimited(ip: string, now = Date.now()): boolean {
   const recent = (hits.get(ip) ?? []).filter((t) => now - t < 60_000);
   recent.push(now);
@@ -364,7 +404,7 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
   // Streamers' pictures load many at once and are cached: not rate limited.
   if (url.pathname === "/api/avatar") return avatar(url);
   const ip = request.headers.get("cf-connecting-ip");
-  if (ip && url.pathname !== "/api/health" && rateLimited(ip)) {
+  if (ip && url.pathname !== "/api/health" && (await overLimit(env, ip, url.pathname))) {
     return json({ error: "Too many requests. Wait a minute and try again." }, 429);
   }
   if (request.method === "OPTIONS") {
@@ -386,7 +426,7 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
         version: VERSION,
         matchData: Boolean(env.HENRIK_API_KEY),
         twitch: Boolean(env.TWITCH_CLIENT_ID && env.TWITCH_CLIENT_SECRET),
-        scanner: await scannerHealth(env),
+        scanner: await cachedScannerHealth(env),
       });
     }
     if (url.pathname === "/api/version") {

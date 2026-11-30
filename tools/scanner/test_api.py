@@ -7,7 +7,7 @@ import unittest
 import urllib.request
 from http.server import ThreadingHTTPServer
 
-from api import Matcher, check_signature, judge, make_handler, signature, _duration_s
+from api import MAX_JOBS, Matcher, Seen, answer_aad, check_signature, judge, make_handler, request_aad, seal, signature, unseal, _duration_s
 from verify import Verdict
 from store import Store
 from test_matcher import LENGTH, ROUNDS, START, TEAMS, reading
@@ -18,6 +18,18 @@ KEY = b"k" * 40
 def signed(method, path, body=b"", key=KEY, ts=None):
     ts = str(int(ts if ts is not None else time.time()))
     return {"X-CrossPOV-Time": ts, "X-CrossPOV-Signature": signature(key, ts, method, path, body)}
+
+
+def call(base, method, path, payload=None, sign=True, enc=True):
+    """A request as the CrossPOV server sends it: sealed and signed; the answer unsealed."""
+    ts = str(int(time.time()))
+    body = seal(KEY, json.dumps(payload).encode(), request_aad(ts, method, path)) if payload is not None and enc else (json.dumps(payload).encode() if payload is not None else b"")
+    headers = {"X-CrossPOV-Time": ts, "X-CrossPOV-Signature": signature(KEY, ts, method, path, body)} if sign else {}
+    if enc:
+        headers["X-CrossPOV-Enc"] = "1"
+    req = urllib.request.Request(base + path, data=body if method == "POST" else None, headers=headers, method=method)
+    raw = urllib.request.urlopen(req).read()
+    return json.loads(unseal(KEY, raw, answer_aad(ts, headers["X-CrossPOV-Signature"])))
 
 
 MATCH = {
@@ -64,14 +76,26 @@ class ApiTest(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{server.server_address[1]}"
         try:
-            body = json.dumps(MATCH).encode()
-            req = urllib.request.Request(base + "/match", data=body, headers=signed("POST", "/match", body), method="POST")
-            self.assertEqual(json.load(urllib.request.urlopen(req))["status"], "pending")
+            self.assertEqual(call(base, "POST", "/match", MATCH)["status"], "pending")
+            for unsafe in ({"sign": False}, {"enc": False}):
+                with self.assertRaises(urllib.error.HTTPError) as e:
+                    call(base, "POST", "/match", MATCH, **unsafe)
+                self.assertEqual(e.exception.code, 401, f"refused: {unsafe}")
+            self.assertEqual(call(base, "GET", "/health")["streams"], 2)
+            # The same signed request again (someone on the way replaying it): refused.
+            ts = str(int(time.time()))
+            body = seal(KEY, json.dumps(MATCH).encode(), request_aad(ts, "POST", "/match"))
+            headers = {"X-CrossPOV-Time": ts, "X-CrossPOV-Signature": signature(KEY, ts, "POST", "/match", body), "X-CrossPOV-Enc": "1"}
+            urllib.request.urlopen(urllib.request.Request(base + "/match", data=body, headers=headers, method="POST"))
             with self.assertRaises(urllib.error.HTTPError) as e:
-                urllib.request.urlopen(urllib.request.Request(base + "/match", data=body, method="POST"))
-            self.assertEqual(e.exception.code, 401)
-            health = json.load(urllib.request.urlopen(urllib.request.Request(base + "/health", headers=signed("GET", "/health"))))
-            self.assertEqual(health["streams"], 2)
+                urllib.request.urlopen(urllib.request.Request(base + "/match", data=body, headers=headers, method="POST"))
+            self.assertEqual(e.exception.code, 401, "replayed")
+            # Sealed for another path: signed fine, but it doesn't open.
+            body = seal(KEY, json.dumps(MATCH).encode(), request_aad(ts, "POST", "/verify"))
+            headers = {"X-CrossPOV-Time": ts, "X-CrossPOV-Signature": signature(KEY, ts, "POST", "/match", body), "X-CrossPOV-Enc": "1"}
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(urllib.request.Request(base + "/match", data=body, headers=headers, method="POST"))
+            self.assertEqual(e.exception.code, 400)
         finally:
             server.shutdown()
 
@@ -125,9 +149,7 @@ class ApiTest(unittest.TestCase):
         base = f"http://127.0.0.1:{server.server_address[1]}"
 
         def post(path, payload, sign=True):
-            body = json.dumps(payload).encode()
-            req = urllib.request.Request(base + path, data=body, headers=signed("POST", path, body) if sign else {}, method="POST")
-            return json.load(urllib.request.urlopen(req))
+            return call(base, "POST", path, payload, sign=sign)
 
         try:
             self.assertEqual(post("/links/save", {"links": [{"puuid": "p-main", "login": "NaturE", "kind": "main", "source": "name"},
@@ -141,6 +163,38 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(post("/links/lookup", {"puuids": ["p-main", "p-smurf"]})["links"], [], "a removed streamer is gone")
         finally:
             server.shutdown()
+
+    def test_sealing_matches_the_server(self):
+        # Sealed by server/src/scanner.ts seal("k" * 40, ..., "req.1700000000.POST /match").
+        blob = b"9ZqUQHDNfQPRUuFIGwTYp0sqS8p9FvEavkTMsC+fyWTxg2Bpx06W0roxAxEdrxY="
+        self.assertEqual(unseal(KEY, blob, "req.1700000000.POST /match"), b'{"hello":"scanner"}')
+        with self.assertRaises(Exception):
+            unseal(KEY, blob, "req.1700000000.POST /verify")
+        with self.assertRaises(Exception):
+            unseal(b"x" * 40, blob, "req.1700000000.POST /match")
+
+    def test_a_signature_works_once(self):
+        seen = Seen()
+        self.assertTrue(seen.first_time("abc", now=1000))
+        self.assertFalse(seen.first_time("abc", now=1001))
+        self.assertTrue(seen.first_time("abc", now=1000 + 10_000), "long after it would fail the time check anyway")
+
+    def test_too_many_jobs_answer_busy(self):
+        gate = threading.Event()
+        m = Matcher(self.store, lambda *a, **k: gate.wait(5) and None)
+        try:
+            for i in range(MAX_JOBS):
+                self.assertEqual(m.request({**MATCH, "id": f"m{i}"})["status"], "pending")
+            self.assertEqual(m.request({**MATCH, "id": "one-more"}), {"status": "busy"})
+            self.assertEqual(m.request({**MATCH, "id": "one-more"}), {"status": "busy"}, "never stored as pending")
+        finally:
+            gate.set()
+        for _ in range(100):
+            if m.jobs == 0:
+                break
+            time.sleep(0.05)
+        self.assertEqual(m.jobs, 0)
+        self.assertEqual(m.request({**MATCH, "id": "one-more"})["status"], "pending")
 
     def test_twitch_durations(self):
         self.assertEqual(_duration_s("1h2m3s"), 3723)

@@ -343,7 +343,36 @@ test("recent matches lists ids from HenrikDev's stored matches", async () => {
   assert.match(r.calls[0].url, /\/valorant\/v1\/stored-matches\/eu\/A\/B\?size=10$/);
 });
 
-import { eliminations, scannerMatch, scannerStreams, scannerVerify, sign } from "../src/scanner.ts";
+import { answerAad, eliminations, requestAad, scannerMatch, scannerStreams, scannerVerify, seal, sign, unseal } from "../src/scanner.ts";
+
+const SKEY = "k".repeat(40);
+/** The scanner's answer to a request, sealed to it as tools/scanner/api.py does. */
+async function sealedAnswer(init: RequestInit | undefined, body: unknown): Promise<Response> {
+  const h = new Headers(init?.headers);
+  return new Response(await seal(SKEY, JSON.stringify(body), answerAad(h.get("x-crosspov-time")!, h.get("x-crosspov-signature")!)));
+}
+/** What a sealed request said. */
+async function openedRequest(init: RequestInit | undefined, path: string): Promise<Record<string, unknown>> {
+  const h = new Headers(init?.headers);
+  return JSON.parse(await unseal(SKEY, String(init?.body), requestAad(h.get("x-crosspov-time")!, "POST", path)));
+}
+
+test("scanner traffic is sealed both ways, and matches the VPS", async () => {
+  // Sealed by tools/scanner/api.py seal(b"k" * 40, ..., "res.1700000000.abc").
+  const fromPython = "4iwTW0OZE9psdxIkgL+v/6ylgTBw4EkNPFuZ6AlzRw5uvjBQVmDiVNpGI+js";
+  assert.equal(await unseal(SKEY, fromPython, "res.1700000000.abc"), '{"from":"python"}');
+  await assert.rejects(unseal(SKEY, fromPython, "res.1700000000.other"), "an answer sealed for another request doesn't open");
+  await assert.rejects(unseal("x".repeat(40), fromPython, "res.1700000000.abc"), "nor with another key");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ status: "done", streams: [{ login: "injected", team: "Red" }] })) as typeof fetch;
+  try {
+    const m = fromHenrikV4(SAMPLE);
+    const full = { ...m, rounds: [0, 1, 2, 3, 4].map((i) => ({ index: i, winner: "Blue", startMs: i * 100_000 })) };
+    assert.equal((await scannerStreams({ SCANNER_URL: "http://vps.test:8787", SCANNER_KEY: SKEY }, full)).status, "error", "an unsealed answer (someone on the way) is never believed");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
 
 test("scanner requests are signed exactly like the VPS checks them", async () => {
   // Value computed by tools/scanner/api.py signature() for the same inputs.
@@ -363,12 +392,15 @@ test("scanner gets the score timeline only, and is skipped when not set up", asy
   let sent: RequestInit | undefined;
   globalThis.fetch = (async (_u: RequestInfo | URL, init?: RequestInit) => {
     sent = init;
-    return Response.json({ status: "done", streams: [{ login: "streamer_x", team: "Red", delaySec: 30 }, { login: "bad login!", team: "Red" }] });
+    return sealedAnswer(init, { status: "done", streams: [{ login: "streamer_x", team: "Red", delaySec: 30 }, { login: "bad login!", team: "Red" }] });
   }) as typeof fetch;
   try {
     const r = await scannerStreams({ SCANNER_URL: "http://vps.test:8787", SCANNER_KEY: "k".repeat(40) }, full);
     assert.deepEqual(r.streams.map((s) => s.login), ["streamer_x"], "odd logins are dropped");
     assert.ok(new Headers(sent?.headers).get("x-crosspov-signature"));
+    assert.equal(new Headers(sent?.headers).get("x-crosspov-enc"), "1");
+    assert.ok(!String(sent?.body).includes("startedAt"), "the match isn't readable on the way");
+    assert.ok("startedAt" in (await openedRequest(sent, "/match")));
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -387,26 +419,26 @@ test("a hand-linked channel is checked against its VOD's scoreboard", async () =
   assert.deepEqual(await scannerVerify({}, full, "someone", "Blue"), { verdict: "off" });
   assert.deepEqual(await scannerVerify(env, m, "someone", "Blue"), { verdict: "unknown" }, "no round score to read");
   const realFetch = globalThis.fetch;
-  let sentBody = "";
+  let sent: Record<string, unknown> = {};
   let path = "";
   const answer = (body: unknown) => {
     globalThis.fetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
       path = new URL(String(u)).pathname;
-      sentBody = String(init?.body);
-      return Response.json(body);
+      sent = await openedRequest(init, path);
+      return sealedAnswer(init, body);
     }) as typeof fetch;
   };
   try {
     answer({ status: "pending" });
     assert.deepEqual(await scannerVerify(env, full, "wtfslump", "Blue"), { verdict: "pending" });
     assert.equal(path, "/verify");
-    assert.deepEqual([JSON.parse(sentBody).login, JSON.parse(sentBody).team], ["wtfslump", "Blue"]);
+    assert.deepEqual([sent.login, sent.team], ["wtfslump", "Blue"]);
     answer({ status: "done", verdict: "different", checked: 4, agreed: 0 });
     assert.deepEqual(await scannerVerify(env, full, "wtfslump", "Blue"), { verdict: "different", delaySec: null });
     answer({ status: "done", verdict: "match", shiftSec: 74 });
     assert.deepEqual(await scannerVerify(env, full, "x_streamer", "Blue"), { verdict: "match", delaySec: 74 });
     await scannerVerify(env, full, "x_streamer", "Blue", "shift");
-    assert.equal(JSON.parse(sentBody).mode, "shift");
+    assert.equal(sent.mode, "shift");
     answer({ status: "done", verdict: "match", shiftSec: 9999 });
     assert.equal((await scannerVerify(env, full, "x_streamer", "Blue")).delaySec, null, "silly shifts are ignored");
     answer({ status: "done", verdict: "something new" });
@@ -481,4 +513,20 @@ test("release files and the update feed are served from crosspov.com", async () 
   assert.equal(rewriteFeed({ ...feed, platforms: { x: { url: "https://evil.example/x.exe", signature: "s" } } }), null);
   assert.equal(rewriteFeed({ ...feed, platforms: { x: { url: `${gh}v1.2.3/CrossPOV.exe` } } }), null);
   assert.equal(rewriteFeed({ platforms: {} }), null);
+});
+
+test("Cloudflare's shared rate limiters refuse a visitor over the limit, costly requests sooner", async () => {
+  const { costly } = await import("../src/index.ts");
+  assert.ok(costly("/api/latest-match") && costly("/api/recent-matches") && costly("/api/match/eu/abc/channel"));
+  assert.ok(!costly("/api/match/eu/abc") && !costly("/api/match/eu/abc/streamers") && !costly("/api/version"));
+  const asked: string[] = [];
+  const limiter = (ok: boolean, name: string) => ({ limit: async ({ key }: { key: string }) => (asked.push(`${name}:${key}`), { success: ok }) });
+  const get = (path: string, env: Record<string, unknown>, ip: string) =>
+    handleApi(new Request(`https://crosspov.com${path}`, { headers: { "cf-connecting-ip": ip } }), env as never);
+  assert.equal((await get("/api/version", { API_LIMIT: limiter(false, "api") }, "7.7.7.1")).status, 429);
+  assert.equal((await get("/api/latest-match?region=eu&name=a&tag=b", { API_LIMIT: limiter(true, "api"), COSTLY_LIMIT: limiter(false, "costly") }, "7.7.7.2")).status, 429);
+  assert.notEqual((await get("/api/match/eu/not-an-id", { API_LIMIT: limiter(true, "api"), COSTLY_LIMIT: limiter(false, "costly") }, "7.7.7.3")).status, 429, "cheap requests skip the costly limit");
+  const broken = { limit: async () => { throw new Error("limiter down"); } };
+  assert.notEqual((await get("/api/match/eu/not-an-id", { API_LIMIT: broken }, "7.7.7.4")).status, 429, "a broken limiter lets requests through");
+  assert.ok(asked.includes("api:7.7.7.1") && asked.includes("costly:7.7.7.2"), "counted per visitor IP");
 });

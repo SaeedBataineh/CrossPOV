@@ -3,8 +3,12 @@
 // which finds streamers whose Riot name doesn't match their channel.
 //
 // Requests are signed with SCANNER_KEY (HMAC-SHA256 over "<time>.<METHOD> <path>.<body>"),
-// matching tools/scanner/api.py. If the scanner is slow or down, streamer
-// checks carry on without it.
+// matching tools/scanner/api.py. The scanner is reached over plain HTTP, so
+// both ways are also encrypted (AES-256-GCM, a key derived from SCANNER_KEY):
+// nobody on the way can read which accounts belong to which streamers, or
+// slip in an answer. Each answer is bound to its request, and the scanner
+// refuses a request it has seen before. If the scanner is slow or down,
+// streamer checks carry on without it.
 
 import type { MatchSummary } from "./match.ts";
 
@@ -37,20 +41,55 @@ export async function sign(key: string, ts: string, method: string, path: string
   return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** The AES-256-GCM key for SCANNER_KEY: HMAC-SHA256(SCANNER_KEY, "crosspov-scanner-encryption-v1"). */
+async function sealKey(key: string): Promise<CryptoKey> {
+  const k = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const raw = await crypto.subtle.sign("HMAC", k, enc.encode("crosspov-scanner-encryption-v1"));
+  return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+const unb64 = (s: string) => Uint8Array.from(atob(s.trim()), (c) => c.charCodeAt(0));
+
+/** base64(nonce ‖ ciphertext+tag) of `text`, tied to `aad`. */
+export async function seal(key: string, text: string, aad: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(aad) }, await sealKey(key), enc.encode(text)));
+  const out = new Uint8Array(iv.length + ct.length);
+  out.set(iv);
+  out.set(ct, iv.length);
+  return b64(out);
+}
+
+/** The text `seal` made; throws if it was changed, or sealed for another `aad`. */
+export async function unseal(key: string, blob: string, aad: string): Promise<string> {
+  const bytes = unb64(blob);
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: enc.encode(aad) }, await sealKey(key), bytes.slice(12));
+  return new TextDecoder().decode(plain);
+}
+
+/** What each side ties a sealed request and its answer to. */
+export const requestAad = (ts: string, method: string, path: string) => `req.${ts}.${method} ${path}`;
+export const answerAad = (ts: string, signature: string) => `res.${ts}.${signature}`;
+
 async function call(env: ScannerEnv, method: string, path: string, body = "", timeoutMs = 6000): Promise<unknown> {
   const ts = String(Math.floor(Date.now() / 1000));
+  const sealed = method === "POST" ? await seal(env.SCANNER_KEY!, body, requestAad(ts, method, path)) : "";
+  const signature = await sign(env.SCANNER_KEY!, ts, method, path, sealed);
   const res = await fetch(env.SCANNER_URL!.replace(/\/+$/, "") + path, {
     method,
-    body: method === "POST" ? body : undefined,
+    body: method === "POST" ? sealed : undefined,
     headers: {
-      "content-type": "application/json",
+      "content-type": "text/plain",
+      "x-crosspov-enc": "1",
       "x-crosspov-time": ts,
-      "x-crosspov-signature": await sign(env.SCANNER_KEY!, ts, method, path, body),
+      "x-crosspov-signature": signature,
     },
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`scanner ${res.status}`);
-  return res.json();
+  // Only a sealed answer to this very request counts.
+  return JSON.parse(await unseal(env.SCANNER_KEY!, await res.text(), answerAad(ts, signature)));
 }
 
 /**
