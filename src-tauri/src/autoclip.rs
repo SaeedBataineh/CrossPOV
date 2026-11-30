@@ -6,8 +6,9 @@
 //! The clips you saved with the hotkey during that match get the same kind
 //! of name.
 //!
-//! Times: the match data gives its start (wall clock) and each kill's time
-//! from it; each piece's start is when its file was made.
+//! Times: the match data gives each kill's time from its own clock zero;
+//! each piece's start is when its file was made. Where that zero falls on
+//! this PC's clock is read from VALORANT's own log (see `clock_zero`).
 
 use std::{
     collections::BTreeMap,
@@ -30,11 +31,19 @@ pub const VALORANT_EXE: &str = "VALORANT-Win64-Shipping.exe";
 /// (loading takes a little longer or shorter from match to match).
 const BEFORE_MS: u64 = 10_000;
 const AFTER_MS: u64 = 6_000;
-/// The match data's start is about when agent select begins; its kill times
-/// count from about this much later (streamer VODs measured 74 and 87 s,
-/// which include their stream delay). Clips without it showed the round
-/// before.
-const MATCH_CLOCK_LATE_MS: u64 = 78_000;
+/// The match data's kill times count from about this long after VALORANT
+/// went in game (its log's "Loopstate changed ... to INGAME"). Measured on 8
+/// matches (7 competitive, from the buy phases in the log, and a deathmatch,
+/// from the kills in the recording): 8.1 to 9.6 s.
+const INGAME_TO_CLOCK_MS: u64 = 9_000;
+/// Without VALORANT's log, a guess from the match data's start (about when
+/// the match was found). Agent select and loading make the real gap 70-130 s
+/// in competitive (median of those 7: 123 s), about 30 s without agent select.
+const GUESS_LATE_MS: u64 = 115_000;
+const GUESS_LATE_NO_AGENT_SELECT_MS: u64 = 30_000;
+/// VALORANT goes in game this long after the match data's start at most
+/// (agent select plus loading; measured 20-122 s).
+const MAX_INGAME_AFTER_MS: u64 = 240_000;
 /// Room the pieces need to start: 45 minutes at the bitrate, plus this.
 const SPARE_BYTES: u64 = 2_000_000_000;
 /// Once recording, it only stops below this (its own pieces use space, and
@@ -159,13 +168,60 @@ fn started_ms(m: &MatchSummary) -> Option<u64> {
 }
 
 /// On this PC's clock, when the match data's kill and round times count from.
-fn clock_zero(m: &MatchSummary) -> Option<u64> {
-    started_ms(m).map(|s| s + MATCH_CLOCK_LATE_MS)
+/// `ingame`: when VALORANT's log says this match went in game (same clock as
+/// the recorded pieces). The time from the match data's start to that varies
+/// by a minute or more (agent select, loading), so a fixed guess put clips
+/// up to a minute off; it is only used without the log.
+fn clock_zero(m: &MatchSummary, ingame: Option<u64>) -> Option<u64> {
+    let started = started_ms(m)?;
+    if let Some(t) = ingame.filter(|&t| t + 30_000 >= started && t <= started + MAX_INGAME_AFTER_MS) {
+        return Some(t + INGAME_TO_CLOCK_MS);
+    }
+    // Deathmatch has no agent select (and one "round").
+    Some(started + if m.rounds.len() <= 1 { GUESS_LATE_NO_AGENT_SELECT_MS } else { GUESS_LATE_MS })
 }
 
-/// Your rounds with a kill count in `wanted` (e.g. [3, 4, 5]).
-pub fn multikills(m: &MatchSummary, me: &str, wanted: &[u32]) -> Vec<Moment> {
-    let Some(start) = clock_zero(m) else { return Vec::new() };
+/// When this match went in game, from VALORANT's log on this PC (ms since 1970).
+fn ingame_ms(m: &MatchSummary) -> Option<u64> {
+    let started = started_ms(m)?;
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("VALORANT").join("Saved").join("Logs");
+    let mut found: Vec<u64> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            name.starts_with("shootergame") && name.ends_with(".log")
+        })
+        // Only logs still written to after the match started.
+        .filter(|e| e.metadata().and_then(|x| x.modified()).map(ms).is_ok_and(|t| t >= started))
+        .filter_map(|e| fs::read(e.path()).ok())
+        .filter_map(|text| ingame_in_log(&text, started))
+        .collect();
+    found.sort();
+    found.first().copied()
+}
+
+/// The first "Loopstate changed ... to INGAME" in a VALORANT log from 30 s
+/// before `started` to `MAX_INGAME_AFTER_MS` after (log times are UTC).
+fn ingame_in_log(text: &[u8], started: u64) -> Option<u64> {
+    const NEEDLE: &[u8] = b"Loopstate changed from ";
+    text.split(|&b| b == b'\n')
+        .filter(|line| line.windows(NEEDLE.len()).any(|w| w == NEEDLE) && line.trim_ascii_end().ends_with(b" to INGAME"))
+        .filter_map(log_time)
+        .find(|&t| t + 30_000 >= started && t <= started + MAX_INGAME_AFTER_MS)
+}
+
+/// "[2026.11.29-01.17.36:424][284]..." → ms since 1970 (UTC).
+fn log_time(line: &[u8]) -> Option<u64> {
+    let stamp = std::str::from_utf8(line.get(1..24)?).ok()?;
+    let fmt = time::macros::format_description!("[year].[month].[day]-[hour].[minute].[second]:[subsecond digits:3]");
+    let t = time::PrimitiveDateTime::parse(stamp, fmt).ok()?.assume_utc();
+    u64::try_from(t.unix_timestamp_nanos() / 1_000_000).ok()
+}
+
+/// Your rounds with a kill count in `wanted` (e.g. [3, 4, 5]). `start`: the
+/// match clock's zero on this PC's clock (`clock_zero`).
+pub fn multikills(m: &MatchSummary, me: &str, wanted: &[u32], start: u64) -> Vec<Moment> {
     let mut rounds: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
     for k in m.kills.iter().filter(|k| k.killer == me && k.victim != me) {
         rounds.entry(k.round).or_default().push(k.at_ms);
@@ -181,8 +237,7 @@ pub fn multikills(m: &MatchSummary, me: &str, wanted: &[u32]) -> Vec<Moment> {
 }
 
 /// The round (1 = first) being played at wall-clock `at`.
-pub fn round_at(m: &MatchSummary, at: u64) -> Option<u32> {
-    let start = clock_zero(m)?;
+pub fn round_at(m: &MatchSummary, start: u64, at: u64) -> Option<u32> {
     if at < start || at > start + m.length_ms + 60_000 {
         return None;
     }
@@ -226,13 +281,20 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
     let Some(me) = find_me(m, &settings.riot_id) else { return Vec::new() };
     let (me_id, agent) = (me.puuid.clone(), me.agent.clone());
     let existing = clips::list(clip_root);
-    name_hotkey_clips(m, &agent, clip_root, &existing);
+    let ingame = ingame_ms(m);
+    let Some(zero) = clock_zero(m, ingame) else { return Vec::new() };
+    crate::trail(&format!(
+        "auto-clip: match clock starts {:.1} s after the match data's start ({})",
+        zero.saturating_sub(started_ms(m).unwrap_or(zero)) as f64 / 1000.0,
+        if ingame.is_some() { "from VALORANT's log" } else { "guessed: VALORANT's log didn't have this match" }
+    ));
+    name_hotkey_clips(m, zero, &agent, clip_root, &existing);
 
     let mut made = Vec::new();
     let dir = session_dir(work);
     let all = pieces(&dir);
     if settings.auto_clip && !all.is_empty() {
-        for moment in multikills(m, &me_id, &settings.auto_clip_kills) {
+        for moment in multikills(m, &me_id, &settings.auto_clip_kills, zero) {
             let done = existing.iter().any(|c| c.match_id.as_deref() == Some(m.id.as_str()) && c.round == Some(moment.round) && c.kills.is_some());
             if done {
                 continue;
@@ -247,10 +309,9 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
         }
     }
     // Done with this match: its pieces (and older ones) go.
-    if let Some(end) = clock_zero(m).map(|s| s + m.length_ms) {
-        for p in all.iter().filter(|p| p.end_ms <= end) {
-            let _ = fs::remove_file(&p.path);
-        }
+    let end = zero + m.length_ms;
+    for p in all.iter().filter(|p| p.end_ms <= end) {
+        let _ = fs::remove_file(&p.path);
     }
     if !made.is_empty() && settings.prune_oldest {
         clips::prune(clip_root, settings.storage_limit_gb);
@@ -329,10 +390,10 @@ fn clip_moment(m: &MatchSummary, moment: &Moment, agent: &str, pieces: &[Piece],
 }
 
 /// Your hotkey clips saved during the match get its map, your agent and the round.
-fn name_hotkey_clips(m: &MatchSummary, agent: &str, clip_root: &Path, existing: &[ClipInfo]) {
+fn name_hotkey_clips(m: &MatchSummary, zero: u64, agent: &str, clip_root: &Path, existing: &[ClipInfo]) {
     for c in existing.iter().filter(|c| c.kind == ClipKind::Mine && c.match_id.is_none() && c.made_ms.is_none()) {
         // A clip ends when it's saved: the moment is just before.
-        let Some(round) = round_at(m, c.created_ms.saturating_sub(5_000)) else { continue };
+        let Some(round) = round_at(m, zero, c.created_ms.saturating_sub(5_000)) else { continue };
         let path = Path::new(&c.path);
         let mut meta = clips::read_meta(clip_root, path);
         meta.map = Some(m.map.clone());
@@ -402,12 +463,12 @@ mod tests {
     #[test]
     fn finds_the_chosen_multikills() {
         let m = game();
-        let start = clock_zero(&m).unwrap();
-        let three = multikills(&m, "me", &[3, 4, 5]);
+        let start = clock_zero(&m, None).unwrap();
+        let three = multikills(&m, "me", &[3, 4, 5], start);
         assert_eq!(three, vec![Moment { round: 2, kills: 3, start_ms: start + 120_000 - BEFORE_MS, end_ms: start + 130_000 + AFTER_MS }]);
-        let twos: Vec<u32> = multikills(&m, "me", &[2]).iter().map(|k| k.round).collect();
+        let twos: Vec<u32> = multikills(&m, "me", &[2], start).iter().map(|k| k.round).collect();
         assert_eq!(twos, vec![1], "round 1's 2K only");
-        assert!(multikills(&m, "me", &[]).is_empty());
+        assert!(multikills(&m, "me", &[], start).is_empty());
         assert_eq!(kills_label(5), "ACE");
         assert_eq!(kills_label(3), "3K");
     }
@@ -415,13 +476,71 @@ mod tests {
     #[test]
     fn knows_the_round_at_a_time() {
         let m = game();
-        let start = clock_zero(&m).unwrap();
-        assert_eq!(started_ms(&m).unwrap() + 78_000, start, "kill times count from ~78 s after the match data's start");
-        assert_eq!(round_at(&m, start + 50_000), Some(1));
-        assert_eq!(round_at(&m, start + 150_000), Some(2));
-        assert_eq!(round_at(&m, start + 250_000), Some(3));
-        assert_eq!(round_at(&m, start - 1_000), None, "before the match");
-        assert_eq!(round_at(&m, start + 3_600_000), None, "long after");
+        let start = clock_zero(&m, None).unwrap();
+        assert_eq!(round_at(&m, start, start + 50_000), Some(1));
+        assert_eq!(round_at(&m, start, start + 150_000), Some(2));
+        assert_eq!(round_at(&m, start, start + 250_000), Some(3));
+        assert_eq!(round_at(&m, start, start - 1_000), None, "before the match");
+        assert_eq!(round_at(&m, start, start + 3_600_000), None, "long after");
+    }
+
+    #[test]
+    fn match_clock_starts_from_valorants_log() {
+        let m = game();
+        let started = started_ms(&m).unwrap();
+        // In game 95 s after the match data's start: kill times count from 9 s later.
+        assert_eq!(clock_zero(&m, Some(started + 95_000)), Some(started + 104_000));
+        // Without the log (or a time from another match): a guess.
+        assert_eq!(clock_zero(&m, None), Some(started + GUESS_LATE_MS));
+        assert_eq!(clock_zero(&m, Some(started + 3_600_000)), Some(started + GUESS_LATE_MS), "another match's");
+        let dm = MatchSummary { rounds: vec![MatchRound { index: 0, winner: None, start_ms: Some(42_000) }], ..game() };
+        assert_eq!(clock_zero(&dm, None), Some(started + GUESS_LATE_NO_AGENT_SELECT_MS), "deathmatch: no agent select");
+    }
+
+    #[test]
+    fn reads_when_valorant_went_in_game() {
+        // As VALORANT writes it (CRLF), with an older match and other lines around.
+        let log = concat!(
+            "[2026.11.29-01.03.14:655][145]LogCoreGameManager: Warning: RefreshPlayer invoked while loop state is not INGAME.\r\n",
+            "[2026.11.29-01.05.00:000][  1]LogPlatformSessionManager: Loopstate changed from PREGAME to INGAME\r\n",
+            "[2026.11.29-01.16.21:591][805]LogPlatformSessionManager: Loopstate changed from MENUS to PREGAME\r\n",
+            "[2026.11.29-01.16.29:253][499]LogTravelManager: Beginning travel to /Game/Maps/PregameV2/CharacterSelectPersistentLevel\r\n",
+            "[2026.11.29-01.17.36:424][284]LogPlatformSessionManager: Loopstate changed from PREGAME to INGAME\r\n",
+            "[2026.11.29-01.46.21:000][  9]LogPlatformSessionManager: Loopstate changed from INGAME to MENUS\r\n",
+        )
+        .as_bytes();
+        // Corrode, match data start 2026-11-29T01:16:01.562Z: in game 94.9 s later.
+        let started = 1_795_914_961_562;
+        assert_eq!(ingame_in_log(log, started), Some(started + 94_862));
+        assert_eq!(ingame_in_log(log, started + 3_600_000), None, "nothing near a later match");
+        assert_eq!(log_time(b"[2026.11.29-21.47.57:659][508]x"), Some(1_795_988_877_659));
+        assert_eq!(log_time(b"no time"), None);
+    }
+
+    /// A real deathmatch on Bind (2026-11-29). In the recording, you died to
+    /// Astra 26.6 s into the clip CrossPOV cut from 1_795_988_974_932 ms
+    /// (death screen between frames at 26.5 and 26.8 s); the match data has
+    /// that death 114.541 s into its clock.
+    #[test]
+    fn kill_times_land_where_the_recording_shows_them() {
+        let started = 1_795_988_857_022; // match data: 2026-11-29T21:47:37.022Z
+        let log = b"[2026.11.29-21.47.57:659][508]LogPlatformSessionManager: Loopstate changed from MENUS to INGAME\r\n";
+        let ingame = ingame_in_log(log, started);
+        let mut m = game();
+        m.started_at = "2026-11-29T21:47:37.022Z".into();
+        m.rounds = vec![MatchRound { index: 0, winner: None, start_ms: Some(42_327) }];
+        let zero = clock_zero(&m, ingame).unwrap();
+        let seen = 1_795_988_974_932 + 26_600;
+        let death = zero + 114_541;
+        assert!(death.abs_diff(seen) < 1_000, "{} ms off", death.abs_diff(seen));
+        assert!((started + 78_000 + 114_541).abs_diff(seen) > 45_000, "the old fixed 78 s was 48 s off");
+        // Your kills that match: 6 kills from 49.9 s to 99.6 s. The clip has them all.
+        m.kills = [49_910, 67_153, 72_235, 87_165, 94_543, 99_617].iter().map(|&t| kill(0, t, "me")).collect();
+        let clip = &multikills(&m, "me", &[5], zero)[0];
+        for k in &m.kills {
+            assert!((clip.start_ms..=clip.end_ms).contains(&(zero + k.at_ms)), "kill at {} s is in the clip", k.at_ms / 1000);
+        }
+        assert_eq!(clip.start_ms, zero + 49_910 - BEFORE_MS);
     }
 
     #[test]
