@@ -16,7 +16,7 @@ const UPDATED = "25 November 2026";
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="space-y-3">
-      <h2 className="pt-6 text-[20px] font-semibold text-white">{title}</h2>
+      <h2 className="pt-f4 text-[1.125rem] font-medium text-white">{title}</h2>
       {children}
     </section>
   );
@@ -27,7 +27,7 @@ function List({ items }: { items: React.ReactNode[] }) {
     <ul className="space-y-2.5">
       {items.map((it, i) => (
         <li key={i} className="flex gap-3">
-          <span aria-hidden="true" className="mt-[0.6em] size-1.5 shrink-0 rounded-full bg-accent" />
+          <span aria-hidden="true" className="mt-[0.6em] size-1.5 shrink-0 rounded-full bg-zinc-600" />
           <span>{it}</span>
         </li>
       ))}
@@ -37,8 +37,8 @@ function List({ items }: { items: React.ReactNode[] }) {
 
 export default function Privacy() {
   return (
-    <article style={{ "--y": "16px" } as React.CSSProperties} className="hero-in mx-auto max-w-[760px] px-5 pt-32 pb-20 text-[15px] leading-relaxed text-zinc-300 sm:px-8 sm:pt-40">
-      <h1 className="wide text-[clamp(2.2rem,5vw,3.6rem)]">Privacy policy</h1>
+    <article style={{ "--y": "16px" } as React.CSSProperties} className="hero-in mx-auto max-w-[680px] px-5 pt-f7 pb-f6 text-[15px] leading-[1.618] text-zinc-400 sm:px-8">
+      <h1 className="display text-[clamp(2.618rem,6vw,4.236rem)]">Privacy policy</h1>
       <p className="mt-2 text-[13px] text-zinc-500">Last updated {UPDATED}</p>
 
       <div className="mt-6 space-y-4">

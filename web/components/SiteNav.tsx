@@ -7,10 +7,7 @@ import { List, X } from "@phosphor-icons/react";
 import { DownloadButton } from "./DownloadButton";
 
 const LINKS = [
-  { href: "/#both-sides", label: "Both sides" },
-  { href: "/#specs", label: "Specs" },
   { href: "https://crosspov.com/demo", label: "Demo" },
-  { href: "/get", label: "Download" },
   { href: "/privacy", label: "Privacy" },
 ];
 
@@ -31,18 +28,18 @@ export function SiteNav() {
   return (
     <header
       className={`fixed inset-x-0 top-0 z-40 transition-[background-color,border-color,backdrop-filter] duration-300 ${
-        scrolled || open ? "border-b border-white/[0.06] bg-obsidian/80 backdrop-blur-xl" : "border-b border-transparent"
+        scrolled || open ? "border-b border-white/[0.06] bg-obsidian/85 backdrop-blur-md" : "border-b border-transparent"
       }`}
     >
-      <nav aria-label="Site" className="mx-auto flex h-16 max-w-[1200px] items-center gap-8 px-5 sm:px-8">
+      <nav aria-label="Site" className="mx-auto flex h-16 max-w-[1200px] items-center gap-f4 px-5 sm:px-8">
         <Link href="/" className="flex items-center gap-2.5 rounded-lg">
-          <img src="/favicon.svg" alt="" width={26} height={26} />
-          <span className="wide text-[17px] tracking-[0.01em]">CrossPOV</span>
+          <img src="/favicon.svg" alt="" width={21} height={21} />
+          <span className="font-[family-name:var(--font-display)] text-[21px] font-extrabold uppercase tracking-[0.02em] text-white">CrossPOV</span>
         </Link>
-        <ul className="hidden items-center gap-7 md:flex">
+        <ul className="hidden items-center gap-f3 md:flex">
           {LINKS.map((l) => (
             <li key={l.href}>
-              <Link href={l.href} className="text-[14px] font-medium text-zinc-400 transition-colors hover:text-white">
+              <Link href={l.href} className="text-[13px] text-zinc-500 transition-colors hover:text-white">
                 {l.label}
               </Link>
             </li>

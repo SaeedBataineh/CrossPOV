@@ -1,25 +1,40 @@
 @import "tailwindcss";
 
 /*
- * CrossPOV website. Colours come from the desktop app itself: obsidian
- * canvas, zinc panels, the app's blue accent (#3b9eff) for the main action
- * and active states, green for wins and fights, red for losses, Twitch purple
- * only for live. Headlines are wide uppercase Archivo; everything else Inter.
+ * CrossPOV website. Quiet on purpose: near-black, white and greys, and one
+ * colour (the app's blue) kept for the main action only. Big Shoulders
+ * (condensed) for headlines, IBM Plex Sans for everything else.
+ *
+ * Proportions follow the golden ratio (φ ≈ 1.618):
+ *   type   16 → 26 → 42 → 68 px   (each step × φ)
+ *   space  8, 13, 21, 34, 55, 89, 144 px (Fibonacci)
+ *   layout columns split 1.618 : 1, body line height 1.618.
  */
 @theme {
-  --color-obsidian: #09090b;
-  --color-panel: #121215;
-  --color-raised: #1b1b1f;
+  --color-obsidian: #0a0a0b;
+  --color-panel: #121214;
+  --color-raised: #1a1a1d;
   --color-accent: #3b9eff;
   --color-accent-hi: #6ab7ff;
-  --color-win: #30d158;
-  --color-loss: #ff453a;
-  --color-twitch: #9146ff;
 
-  --font-wide: var(--font-archivo), "Segoe UI", system-ui, sans-serif;
-  --font-sans: var(--font-inter), "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-sans: var(--font-sans-face), "Segoe UI", system-ui, sans-serif;
+  --font-display: var(--font-display-face), "Arial Narrow", sans-serif;
 
-  /* Strong ease-out for things arriving; strong ease-in-out for things moving on screen. */
+  /* Golden-ratio type scale. */
+  --text-phi-0: 1rem;        /* 16 */
+  --text-phi-1: 1.618rem;    /* 26 */
+  --text-phi-2: 2.618rem;    /* 42 */
+  --text-phi-3: 4.236rem;    /* 68 */
+
+  /* Fibonacci spacing. */
+  --spacing-f1: 0.5rem;      /* 8 */
+  --spacing-f2: 0.8125rem;   /* 13 */
+  --spacing-f3: 1.3125rem;   /* 21 */
+  --spacing-f4: 2.125rem;    /* 34 */
+  --spacing-f5: 3.4375rem;   /* 55 */
+  --spacing-f6: 5.5625rem;   /* 89 */
+  --spacing-f7: 9rem;        /* 144 */
+
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
 }
@@ -35,92 +50,87 @@
   }
   body {
     background: var(--color-obsidian);
-    color: rgb(212 212 216);
+    color: rgb(161 161 170);
     font-family: var(--font-sans);
-    font-feature-settings: "cv11", "ss01";
+    font-size: 16px;
+    line-height: 1.618;
     -webkit-font-smoothing: antialiased;
   }
   p { text-wrap: pretty; }
-  ::selection { background: rgb(59 158 255 / 0.4); color: white; }
-  :focus-visible { outline: 2px solid var(--color-accent-hi); outline-offset: 3px; border-radius: 8px; }
-  a { text-underline-offset: 3px; }
+  ::selection { background: rgb(255 255 255 / 0.2); color: white; }
+  :focus-visible { outline: 2px solid white; outline-offset: 3px; border-radius: 6px; }
+  a { text-underline-offset: 4px; }
   ::-webkit-scrollbar { width: 10px; }
   ::-webkit-scrollbar-thumb { background: rgb(63 63 70 / 0.8); border-radius: 999px; border: 3px solid transparent; background-clip: padding-box; }
   ::-webkit-scrollbar-track { background: transparent; }
 }
 
 @layer components {
-  /* Wide uppercase display type: Archivo stretched to its expanded width. */
-  .wide {
-    font-family: var(--font-wide);
-    font-stretch: 125%;
-    font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: -0.01em;
-    line-height: 0.95;
+  /* Headlines: plain, sentence case, tight. */
+  .display {
+    font-family: var(--font-display);
     color: white;
+    font-weight: 800;
+    letter-spacing: 0.005em;
+    line-height: 0.92;
+    text-transform: uppercase;
     text-wrap: balance;
   }
-  /* A panel the way the app draws one: near-black zinc, hairline edge, faint top light. */
+  .heading {
+    font-family: var(--font-display);
+    color: white;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    line-height: 1.236; /* φ − 0.382 */
+    text-wrap: balance;
+  }
+  /* Kept for the app mock-ups: a flat panel with a hairline edge. */
   .panel {
-    background: rgb(18 18 21 / 0.92);
-    border: 1px solid rgb(255 255 255 / 0.06);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 30px 60px -30px rgb(0 0 0 / 0.9);
-    border-radius: 1rem;
+    background: var(--color-panel);
+    border: 1px solid rgb(255 255 255 / 0.07);
+    border-radius: 0.8125rem;
+  }
+  /* Legacy name used by a few pages; same look as .display. */
+  .wide {
+    font-family: var(--font-display);
+    color: white;
+    font-weight: 800;
+    letter-spacing: 0.005em;
+    line-height: 0.92;
+    text-transform: uppercase;
+    text-wrap: balance;
   }
 }
 
-
 /* ================= Motion =================
-   One choreographed hero entrance per visit, sections that reveal once as
-   they scroll in, and feedback on what you press. Transform and opacity
-   only, so it stays on the compositor. */
+   One soft entrance and once-only scroll reveals. Transform and opacity only. */
 
-/* Hero: a wave, lead first. Each piece sets --d (delay) and --y (rise). */
 @keyframes hero-in {
-  from { opacity: 0; transform: translateY(var(--y, 16px)); filter: blur(var(--b, 0px)); }
-  to { opacity: 1; transform: none; filter: none; }
+  from { opacity: 0; transform: translateY(var(--y, 12px)); }
+  to { opacity: 1; transform: none; }
 }
 .hero-in { animation: hero-in var(--t, 700ms) var(--ease-out) var(--d, 0ms) both; }
 
-/* The app preview lands last: rises and tilts back flat, as one object. */
 @keyframes preview-in {
-  from { opacity: 0; transform: perspective(1600px) translateY(48px) rotateX(10deg) scale(0.97); }
+  from { opacity: 0; transform: translateY(24px); }
   to { opacity: 1; transform: none; }
 }
-.preview-in { animation: preview-in 1000ms var(--ease-out) 400ms both; transform-origin: 50% 0; }
+.preview-in { animation: preview-in 900ms var(--ease-out) 300ms both; }
 
-/* Map art behind a hero settles from a slight zoom while it fades up. */
-@keyframes backdrop-in {
-  from { opacity: 0; transform: scale(1.06); }
-  to { opacity: 1; transform: none; }
-}
-.backdrop-in { animation: backdrop-in 1600ms var(--ease-out) both; }
-
-/* Scroll reveal: hidden only once script has armed it (so no-JS shows everything), once per element. */
-[data-motion="on"] [data-reveal]:not([data-visible]) { opacity: 0; transform: translateY(var(--y, 28px)); }
+[data-motion="on"] [data-reveal]:not([data-visible]) { opacity: 0; transform: translateY(var(--y, 16px)); }
 [data-reveal] {
   transition: opacity 700ms var(--ease-out) var(--d, 0ms), transform 800ms var(--ease-out) var(--d, 0ms);
 }
 
-/* Press feedback on anything clickable that looks like a button. */
-.press { transition: transform 160ms var(--ease-out), background-color 200ms ease, box-shadow 250ms ease, color 200ms ease; }
+.press { transition: transform 160ms var(--ease-out), background-color 200ms ease, color 200ms ease; }
 .press:active { transform: scale(0.97); }
 
-/* Panels brighten their edge under a mouse (no movement, and only where hover is real). */
-@media (hover: hover) and (pointer: fine) {
-  .panel-hover { transition: border-color 250ms ease, background-color 250ms ease; }
-  .panel-hover:hover { border-color: rgb(255 255 255 / 0.12); background-color: rgb(24 24 28 / 0.95); }
-}
-
-/* A frame joining the player fades and settles in; the one leaving goes at once. */
 .frame-in { transition: opacity 260ms var(--ease-out), transform 320ms var(--ease-out); }
 @starting-style { .frame-in { opacity: 0; transform: scale(0.98); } }
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  /* Collapse the choreography: no movement, no waiting; opacity fades stay. */
-  .hero-in, .preview-in, .backdrop-in { animation: fade 300ms ease both; }
+  .hero-in, .preview-in { animation: fade 300ms ease both; }
   [data-motion="on"] [data-reveal]:not([data-visible]) { transform: none; }
   [data-reveal] { transition: opacity 300ms ease; }
   .press:active { transform: none; }
