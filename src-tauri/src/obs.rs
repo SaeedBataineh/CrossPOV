@@ -40,7 +40,14 @@ pub struct Profile {
     pub replay_dir: PathBuf,
     /// Also record everything here in 5-minute pieces, for auto-clips (see autoclip.rs).
     pub session_dir: Option<PathBuf>,
+    /// A lighter encoder preset: the encoder couldn't keep up (see `Obs::light`).
+    pub light: bool,
 }
+
+/// Past this many seconds behind, the recorder refuses to save a clip
+/// (it would show the wrong moment) and CrossPOV turns on the light preset.
+/// Same as the recorder's `MAX_LAG_S`.
+const MAX_LAG_S: f64 = 3.0;
 
 /// What the recorder records.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -84,6 +91,21 @@ pub struct Obs {
     pub capture: Option<Capture>,
     /// Whole screen: whether the game layer shows (sent only on a change).
     game_shown: bool,
+    /// The encoder fell behind (another app using it too, like a Discord
+    /// stream): record with the light preset from now on.
+    pub light: bool,
+    /// Already said that even the light preset falls behind.
+    told_still_behind: bool,
+}
+
+/// Why a clip wasn't saved when the encoder had fallen `lag` seconds behind.
+fn behind_message(lag: f64, was_light: bool) -> String {
+    let first = format!("Clip not saved: your graphics card's encoder fell {lag:.0} s behind, so it would show the wrong moment. Another app may be using the encoder too, like a Discord stream.");
+    if was_light {
+        format!("{first} Lower the frame rate or resolution in Settings, or stop the other app's stream.")
+    } else {
+        format!("{first} CrossPOV switched to a lighter encoder setting; clips work again in a few seconds.")
+    }
 }
 
 /// OBS's encoder id for an encoder and codec.
@@ -104,7 +126,7 @@ fn profile_json(p: &Profile) -> Value {
     json!({
         "encoder": encoder_id(p.encoder, p.hevc), "kbps": p.kbps, "buffer_seconds": p.buffer_seconds,
         "format": p.format, "separate_tracks": p.separate_tracks, "replay_dir": p.replay_dir,
-        "session_dir": p.session_dir
+        "session_dir": p.session_dir, "light": p.light
     })
 }
 
@@ -162,7 +184,7 @@ impl Obs {
                 Err(e) => return Err(format!("the recorder couldn't connect: {e}")),
             }
         };
-        let mut obs = Obs { child, conn, log, profile, capture: None, game_shown: true };
+        let mut obs = Obs { child, conn, log, profile, capture: None, game_shown: true, light: false, told_still_behind: false };
         // libobs loading its plugins takes a moment; then it says it's ready.
         obs.read_reply(Duration::from_secs(60))?;
         let p = profile_json(&obs.profile);
@@ -227,7 +249,12 @@ impl Obs {
         if self.capture.is_none() {
             return;
         }
-        let running = self.request(json!({ "op": "running" }), Duration::from_secs(5)).is_ok_and(|v| v["running"] == true);
+        let reply = self.request(json!({ "op": "running" }), Duration::from_secs(5)).ok();
+        let running = reply.as_ref().is_some_and(|v| v["running"] == true);
+        let lag = reply.as_ref().and_then(|v| v["lag_sec"].as_f64()).unwrap_or(0.0);
+        if running && lag > MAX_LAG_S {
+            self.fell_behind(lag);
+        }
         if !running {
             crate::trail("recorder: the replay buffer had stopped; starting it again");
             if let Err(e) = self.request(json!({ "op": "restart_buffer" }), Duration::from_secs(15)) {
@@ -243,11 +270,29 @@ impl Obs {
         }
         match self.request(json!({ "op": "save" }), Duration::from_secs(30)) {
             Ok(v) => v["path"].as_str().map(PathBuf::from).ok_or_else(|| "The recorder didn't say where it saved the clip".into()),
+            Err(e) if e.starts_with("the encoder is") => {
+                let was_light = self.light;
+                let lag = e.trim_start_matches("the encoder is").trim().split(' ').next().and_then(|n| n.parse::<f64>().ok()).unwrap_or(MAX_LAG_S);
+                self.fell_behind(lag);
+                Err(behind_message(lag, was_light))
+            }
             Err(e) => {
                 // Not running: start it again for the next clip.
                 self.keep_replay_buffer_running();
                 Err(if e.contains("not recording") { "The recording was restarting. Try again in a few seconds.".into() } else { e })
             }
+        }
+    }
+
+    /// The encoder is `lag` seconds behind: ask for the light preset (the
+    /// recorder starts the replay buffer afresh with it on the next tick).
+    fn fell_behind(&mut self, lag: f64) {
+        if !self.light {
+            crate::trail(&format!("recording: the encoder fell {lag:.0} s behind (another app may be using it, like a Discord stream); switching to a lighter preset"));
+            self.light = true;
+        } else if !self.told_still_behind {
+            crate::trail(&format!("recording: the encoder fell {lag:.0} s behind even with the lighter preset"));
+            self.told_still_behind = true;
         }
     }
 
@@ -360,11 +405,18 @@ mod tests {
 
     #[test]
     fn profile_names_obs_encoders() {
-        let p = Profile { encoder: VideoEncoder::Nvenc, hevc: true, kbps: 50_000, buffer_seconds: 60, format: "mp4", separate_tracks: false, replay_dir: PathBuf::from("x"), session_dir: None };
+        let p = Profile { encoder: VideoEncoder::Nvenc, hevc: true, kbps: 50_000, buffer_seconds: 60, format: "mp4", separate_tracks: false, replay_dir: PathBuf::from("x"), session_dir: None, light: false };
         let v = profile_json(&p);
         assert_eq!(v["encoder"], "obs_nvenc_hevc_tex");
         assert_eq!(v["kbps"], 50_000);
         assert_eq!(encoder_id(VideoEncoder::Cpu, true), "obs_x264");
+        assert_eq!(v["light"], false);
+    }
+
+    #[test]
+    fn says_why_a_clip_behind_the_clock_was_not_saved() {
+        assert!(behind_message(204.0, false).contains("fell 204 s behind") && behind_message(204.0, false).contains("lighter encoder setting"));
+        assert!(behind_message(5.0, true).contains("Lower the frame rate"));
     }
 
     /// The whole conversation with a stand-in recorder on 127.0.0.1.
@@ -387,9 +439,9 @@ mod tests {
             }
         });
         let (stream, _) = listener.accept().unwrap();
-        let profile = Profile { encoder: VideoEncoder::Cpu, hevc: false, kbps: 1000, buffer_seconds: 30, format: "mp4", separate_tracks: false, replay_dir: PathBuf::from("x"), session_dir: None };
+        let profile = Profile { encoder: VideoEncoder::Cpu, hevc: false, kbps: 1000, buffer_seconds: 30, format: "mp4", separate_tracks: false, replay_dir: PathBuf::from("x"), session_dir: None, light: false };
         let child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" }).args(if cfg!(windows) { vec!["/c", "exit"] } else { vec![] }).spawn().unwrap();
-        let mut obs = Obs { child, conn: BufReader::new(stream), log: PathBuf::from("none"), profile, capture: None, game_shown: true };
+        let mut obs = Obs { child, conn: BufReader::new(stream), log: PathBuf::from("none"), profile, capture: None, game_shown: true, light: false, told_still_behind: false };
         obs.read_reply(Duration::from_secs(5)).unwrap();
         assert!(obs.save_replay().is_err(), "nothing recorded yet");
         let cap = Capture {

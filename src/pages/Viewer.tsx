@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Camera, CaretLeft, CaretRight, FolderOpen, PencilSimple, Trash } from "@phosphor-icons/react";
 import { PlayerControls, fine, type Range } from "../components/ClipPlayer";
 import { Avatar, cardMeta, cardTitle, clipPicture, renameClip } from "../components/ui";
-import { clipVideoSrc, copyForDiscord, findMe, isDesktop, openClip, revealClip, saveFrame, trimClip, type ClipInfo, type MatchStreamers, type MatchSummary } from "../lib/backend";
+import { clipVideoSrc, copyForDiscord, findMe, isDesktop, openClip, revealClip, saveFrame, syncStreamerClips, trimClip, type ClipInfo, type MatchStreamers, type MatchSummary } from "../lib/backend";
 import { result, resultColor } from "../lib/matchInfo";
 import { findPairs, fightMarks, matchOf, pairsWith, vodLink } from "../lib/pairs";
 import type { Settings } from "../lib/settings";
@@ -41,13 +41,23 @@ function NoVideo({ clip, onOutside }: { clip: ClipInfo; onOutside: () => void })
 }
 
 /** Both clips playing together: yours drives, theirs follows at the right moment. */
-function SideBySide({ mine, theirs, mineSrc, theirSrc, offsetSec }: { mine: ClipInfo; theirs: ClipInfo; mineSrc: string; theirSrc: string; offsetSec: number }) {
+function SideBySide({ mine, theirs, mineSrc, theirSrc, offsetSec, onSaveTiming }: { mine: ClipInfo; theirs: ClipInfo; mineSrc: string; theirSrc: string; offsetSec: number; onSaveTiming?: (nudgeSec: number) => Promise<void> }) {
   const a = useRef<HTMLVideoElement>(null);
   const b = useRef<HTMLVideoElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const [nudge, setNudge] = useState(0);
   const [theirSound, setTheirSound] = useState(false);
+  const [saving, setSaving] = useState(false);
   const lag = offsetSec + nudge;
+  // Saved: the clips' new placement comes back in `offsetSec`, so the nudge goes.
+  const save = () => {
+    if (!onSaveTiming) return;
+    setSaving(true);
+    onSaveTiming(nudge)
+      .then(() => setNudge(0))
+      .catch(() => {})
+      .finally(() => setSaving(false));
+  };
 
   useEffect(() => {
     const va = a.current;
@@ -95,6 +105,9 @@ function SideBySide({ mine, theirs, mineSrc, theirSrc, offsetSec }: { mine: Clip
         <span className="muted small">These controls play both. If they're slightly out of step:</span>
         <button type="button" className="btn quiet sm-btn" onClick={() => setNudge((n) => n - 0.5)}>Theirs earlier</button>
         <button type="button" className="btn quiet sm-btn" onClick={() => setNudge((n) => n + 0.5)}>Theirs later</button>
+        {nudge !== 0 && onSaveTiming && (
+          <button type="button" className="btn sm-btn" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save timing"}</button>
+        )}
         {nudge !== 0 && <button type="button" className="linkish muted small" onClick={() => setNudge(0)}>Reset ({nudge > 0 ? "+" : ""}{nudge} s)</button>}
         <span className="spacer" />
         <label className="row small" style={{ gap: 8 }}>
@@ -179,6 +192,19 @@ export default function Viewer({
   }, [onBack, onOpen, prev, next]);
 
   const run = (f: () => Promise<void>) => () => void f().catch((err) => notify(String(err), "bad"));
+  /** Side by side, lined up by hand: keep it on this streamer's clips and their delay. */
+  const saveTiming = async (nudgeSec: number) => {
+    if (!theirs) return;
+    try {
+      const n = await syncStreamerClips(theirs.path, nudgeSec);
+      onChanged();
+      const who = theirs.streamer ?? "this streamer";
+      notify(`Timing saved on ${n} clip${n === 1 ? "" : "s"} from ${who}. Their next clips from this match use it too.`, "good");
+    } catch (err) {
+      notify(String(err), "bad");
+      throw err;
+    }
+  };
   /** Gone at once with Undo in the toast; the viewer moves on to the next clip, or back to the list. */
   async function remove() {
     const after = next ?? prev;
@@ -268,7 +294,7 @@ export default function Viewer({
 
           {view === "both" && mine && theirs && pair ? (
             mineSrc && theirSrc ? (
-              <SideBySide mine={mine} theirs={theirs} mineSrc={mineSrc} theirSrc={theirSrc} offsetSec={pair.offsetSec} />
+              <SideBySide mine={mine} theirs={theirs} mineSrc={mineSrc} theirSrc={theirSrc} offsetSec={pair.offsetSec} onSaveTiming={isDesktop ? saveTiming : undefined} />
             ) : mineSrc === undefined || theirSrc === undefined ? (
               <div className="video-box" />
             ) : (

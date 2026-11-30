@@ -302,7 +302,10 @@ impl Recorder {
         }
 
         let encoder = ffmpeg::resolve_encoder(settings.encoder, detected);
-        let session_on = inner.obs.as_ref().is_some_and(|o| o.lock().unwrap_or_else(|e| e.into_inner()).profile.session_dir.is_some());
+        let (session_on, light) = inner.obs.as_ref().map_or((false, false), |o| {
+            let o = o.lock().unwrap_or_else(|e| e.into_inner());
+            (o.profile.session_dir.is_some(), o.light)
+        });
         let profile = crate::obs::Profile {
             encoder,
             hevc: settings.codec == crate::settings::Codec::H265,
@@ -312,6 +315,7 @@ impl Recorder {
             separate_tracks: settings.microphone && settings.separate_tracks,
             replay_dir: self.work_dir.join("obs-replays"),
             session_dir: crate::autoclip::wanted_session(&self.work_dir, &settings, game.as_ref(), session_on),
+            light,
         };
         // The recorder running, with these encoder settings?
         if let Some(obs) = inner.obs.clone() {

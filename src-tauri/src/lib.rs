@@ -514,6 +514,41 @@ fn restore_clip(app: AppHandle, state: State<'_, AppState>, path: String) -> Res
     clips::unhide(&root, &clip)
 }
 
+/// Side by side, lined up by hand: this streamer's clips of the match (all
+/// placed with the same shift) really start `nudge_sec` later in the match.
+/// Returns how many clips moved.
+#[tauri::command]
+async fn sync_streamer_clips(app: AppHandle, state: State<'_, AppState>, path: String, nudge_sec: f64) -> Result<usize, String> {
+    if !nudge_sec.is_finite() || nudge_sec.abs() > 300.0 {
+        return Err("That's too far to move a clip.".into());
+    }
+    let root = clip_folder(&app, &state.get());
+    let clip = clips::validate(&root, &path)?;
+    let meta = clips::read_meta(&root, &clip);
+    let (Some(match_id), Some(streamer)) = (meta.match_id.clone(), meta.streamer.clone()) else {
+        return Err("Only a streamer's clip from a match can be lined up.".into());
+    };
+    let worker = state.streamers.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut moved = 0;
+        for c in clips::list(&root).into_iter().filter(|c| c.kind == clips::ClipKind::Theirs) {
+            let p = PathBuf::from(&c.path);
+            let mut m = clips::read_meta(&root, &p);
+            if m.match_id.as_deref() == Some(match_id.as_str()) && m.streamer.as_deref() == Some(streamer.as_str()) {
+                if let Some(s) = m.match_start_sec {
+                    m.match_start_sec = Some(s + nudge_sec);
+                    clips::write_meta(&root, &p, &m);
+                    moved += 1;
+                }
+            }
+        }
+        worker.resync(&match_id, &streamer, nudge_sec);
+        moved
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn recycle_clip(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<(), String> {
     let root = clip_folder(&app, &state.get());
@@ -1061,6 +1096,7 @@ pub fn run() {
             delete_clip,
             restore_clip,
             recycle_clip,
+            sync_streamer_clips,
             open_clip,
             play_clip_in_app,
             reveal_clip,

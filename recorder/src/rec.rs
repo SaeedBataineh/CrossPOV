@@ -38,7 +38,17 @@ pub struct Profile {
     /// them). Shares the encoders: no extra work for the graphics card.
     #[serde(default)]
     pub session_dir: Option<PathBuf>,
+    /// A lighter encoder preset (NVENC p2, no B-frames), for when the
+    /// encoder can't keep up, e.g. while Discord streams with it too.
+    #[serde(default)]
+    pub light: bool,
 }
+
+/// Past this many seconds behind, a saved replay would show the wrong
+/// moment: libobs stamps packets by frames encoded, so frames the encoder
+/// drops make the stamps fall behind the clock, and "save" waits for a
+/// packet stamped after the press.
+pub const MAX_LAG_S: f64 = 3.0;
 
 /// What to record (CrossPOV's `obs::Capture`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -85,6 +95,8 @@ pub struct Recorder {
     session: Ptr,
     profile: Option<Profile>,
     capture: Option<Capture>,
+    /// Frames rendered when the replay buffer started (see `lag_sec`).
+    render_base: u32,
 }
 
 fn c(s: &str) -> CString {
@@ -151,6 +163,7 @@ impl Recorder {
                 session: std::ptr::null_mut(),
                 profile: None,
                 capture: None,
+                render_base: 0,
             };
             me.reset_video(320, 180, 320, 180, 5)?;
             (me.o.obs_load_all_modules)();
@@ -192,7 +205,7 @@ impl Recorder {
             }
             "save" => self.save().map(|p| json!({ "path": p })),
             "stats" => Ok(json!({ "text": self.stats() })),
-            "running" => Ok(json!({ "running": self.running() })),
+            "running" => Ok(json!({ "running": self.running(), "lag_sec": self.lag_sec() })),
             "restart_buffer" => self.start_replay().map(|_| json!({})),
             "show_game" => {
                 if let Some(item) = self.game_item {
@@ -461,7 +474,7 @@ impl Recorder {
         let p = self.profile.clone().ok_or("no encoder settings yet")?;
         let enc = self.data(&json!({
             "rate_control": "VBR", "bitrate": p.kbps, "max_bitrate": p.kbps * 3 / 2, "keyint_sec": 2,
-            "preset2": "p5", "tune": "hq", "multipass": "disabled", "bf": 2
+            "preset2": if p.light { "p2" } else { "p5" }, "tune": "hq", "multipass": "disabled", "bf": if p.light { 0 } else { 2 }
         }));
         let aac = self.data(&json!({ "bitrate": 160 }));
         let rb = self.data(&json!({
@@ -583,6 +596,8 @@ impl Recorder {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        // SAFETY: a plain counter.
+        self.render_base = unsafe { (self.o.obs_get_total_frames)() };
         self.start_session();
         Ok(())
     }
@@ -591,6 +606,10 @@ impl Recorder {
     fn save(&mut self) -> Result<String, String> {
         if !self.running() {
             return Err("not recording right now".into());
+        }
+        let lag = self.lag_sec();
+        if lag > MAX_LAG_S {
+            return Err(format!("the encoder is {lag:.0} s behind"));
         }
         SAVED.store(false, Ordering::SeqCst);
         let mut buf = [0u8; 64];
@@ -626,7 +645,19 @@ impl Recorder {
         }
     }
 
-    /// "fps=143.9 render skipped 3/9000 encode skipped 0/9000".
+    /// How many seconds of frames, since the replay buffer started, the
+    /// encoder never got to (it couldn't keep up). 0 when not recording.
+    fn lag_sec(&self) -> f64 {
+        let fps = self.capture.as_ref().map_or(0, |c| c.fps);
+        if !self.running() || fps == 0 {
+            return 0.0;
+        }
+        // SAFETY: plain counters.
+        let (rendered, encoded) = unsafe { ((self.o.obs_get_total_frames)().wrapping_sub(self.render_base), (self.o.obs_output_get_total_frames)(self.replay).max(0) as u32) };
+        lag_from(rendered, encoded, fps)
+    }
+
+    /// "fps=143.9 render skipped 3/9000 encode skipped 0/9000 behind 0.2 s".
     fn stats(&self) -> String {
         // SAFETY: plain counters.
         unsafe {
@@ -636,10 +667,12 @@ impl Recorder {
                 ((self.o.obs_output_get_frames_dropped)(self.replay), (self.o.obs_output_get_total_frames)(self.replay))
             };
             format!(
-                "fps={:.1} render skipped {}/{} encode skipped {dropped}/{total}",
+                "fps={:.1} render skipped {}/{} encode skipped {dropped}/{total} behind {:.1} s{}",
                 (self.o.obs_get_active_fps)(),
                 (self.o.obs_get_lagged_frames)(),
-                (self.o.obs_get_total_frames)()
+                (self.o.obs_get_total_frames)(),
+                self.lag_sec(),
+                if self.profile.as_ref().is_some_and(|p| p.light) { " (light preset)" } else { "" }
             )
         }
     }
@@ -659,9 +692,26 @@ impl Recorder {
     }
 }
 
+/// Seconds of frames rendered but never encoded.
+pub fn lag_from(rendered: u32, encoded: u32, fps: u32) -> f64 {
+    if fps == 0 {
+        return 0.0;
+    }
+    f64::from(rendered.saturating_sub(encoded)) / f64::from(fps)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lag_counts_frames_never_encoded() {
+        // The real case: 370 s at 120 fps with 63 s of frames never encoded.
+        assert!((lag_from(44_436, 36_854, 120) - 63.2).abs() < 0.1);
+        assert_eq!(lag_from(1000, 1000, 120), 0.0);
+        assert_eq!(lag_from(1000, 1200, 120), 0.0);
+        assert_eq!(lag_from(1000, 0, 0), 0.0);
+    }
 
     #[test]
     fn picks_the_mic_by_name() {

@@ -6,7 +6,7 @@ from their POV.
 
 > **Status: step 4 (first part).** Hotkey clips, match data, and automatic
 > streamer clips from Twitch VODs work. Still to come in step 4: the shared
-> streamer list, VOD archive sites, YouTube/Kick, and stream-delay correction.
+> streamer list, VOD archive sites and YouTube/Kick.
 
 CrossPOV never reads game memory, injects code or talks to the game client.
 It only records your screen, like OBS.

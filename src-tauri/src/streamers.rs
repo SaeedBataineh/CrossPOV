@@ -545,6 +545,15 @@ impl LinkStore {
         links.push(Link { puuid: puuid.into(), login: login.into(), label: label.into(), added_ms: now_ms(), seen: 0, delay_sec });
         self.write(&links);
     }
+    /// A new delay for a linked channel (the user lined its clips up by hand).
+    pub fn set_delay(&self, login: &str, delay_sec: f64) {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut links = self.all();
+        if let Some(l) = links.iter_mut().find(|l| l.login.eq_ignore_ascii_case(login)) {
+            l.delay_sec = delay_sec;
+            self.write(&links);
+        }
+    }
     pub fn remove(&self, puuid: &str) {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut links = self.all();
@@ -714,6 +723,11 @@ pub fn eta(windows: &[Window], done: &[String], shift: f64, available: f64, per_
     Some((wait + left.len() as f64 * per_clip).ceil().max(1.0) as u64)
 }
 
+/// A VOD's shift once the user moved its clips `nudge` seconds later.
+pub fn corrected_shift(used: f64, nudge: f64) -> f64 {
+    (used - nudge).clamp(0.1, 300.0)
+}
+
 /// Used when a VOD's shift couldn't be measured (scanner down, scoreboard
 /// hidden): the match clock starts about at agent select, so VODs run this
 /// much late plus the streamer's own delay. Measured: 74 and 87 s.
@@ -848,6 +862,25 @@ impl StreamerWorker {
         (self.listener)(&state, None);
         drop(_guard);
         self.check_now(&m.id)
+    }
+
+    /// The user lined a streamer's clip up with theirs by hand: their clips
+    /// really start `nudge_sec` later in the match than placed, so their VOD
+    /// is shifted that much less. Clips still to come in this match (and a
+    /// linked channel's later matches) use the corrected shift.
+    pub fn resync(&self, match_id: &str, streamer: &str, nudge_sec: f64) {
+        let _guard = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.store.get(match_id);
+        let named = |p: &PlayerState| [&p.channel.login, &p.channel.display_name].iter().any(|n| n.eq_ignore_ascii_case(streamer));
+        let Some(p) = state.players.iter_mut().find(|p| named(p)) else { return };
+        let used = if p.delay_sec > 0.0 { p.delay_sec } else { FALLBACK_SHIFT_S };
+        // At least a tenth of a second: 0 means "not measured" (the fallback).
+        p.delay_sec = corrected_shift(used, nudge_sec);
+        let (login, delay) = (p.channel.login.clone(), p.delay_sec);
+        crate::trail(&format!("streamer clips: {login} lined up by hand, {nudge_sec:+.1} s: shift {used:.1} -> {delay:.1} s"));
+        self.store.put(&state);
+        (self.listener)(&state, None);
+        self.links.set_delay(&login, delay);
     }
 
     /// Channels the user linked, newest first.
@@ -1167,6 +1200,16 @@ mod tests {
 
     fn five_sec() -> Settings {
         Settings { seconds_before: 5, seconds_after: 5, ..Settings::default() }
+    }
+
+    #[test]
+    fn lining_up_by_hand_corrects_the_shift() {
+        // Their clip had to start 5 s later: the VOD was shifted 5 s less.
+        assert_eq!(corrected_shift(75.0, 5.0), 70.0);
+        assert_eq!(corrected_shift(80.0, -2.5), 82.5);
+        // Never 0 ("not measured") and never past what the scanner allows.
+        assert_eq!(corrected_shift(3.0, 10.0), 0.1);
+        assert_eq!(corrected_shift(299.0, -5.0), 300.0);
     }
 
     #[test]

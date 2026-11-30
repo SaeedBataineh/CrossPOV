@@ -191,6 +191,16 @@ export async function deleteClip(path: string): Promise<void> {
   await tauriInvoke<void>("delete_clip", { path });
 }
 
+/**
+ * Side by side, lined up by hand: this streamer's clips of the match start
+ * `nudgeSec` later than placed. Saves it on all of them and corrects the
+ * streamer's delay for clips still to come. Returns how many clips moved.
+ */
+export async function syncStreamerClips(path: string, nudgeSec: number): Promise<number> {
+  if (!isDesktop) throw NEEDS_APP("Saving the timing");
+  return tauriInvoke<number>("sync_streamer_clips", { path, nudgeSec });
+}
+
 /** Undo a delete (only until `recycleClip` runs). */
 export async function restoreClip(path: string): Promise<void> {
   await tauriInvoke<void>("restore_clip", { path });
