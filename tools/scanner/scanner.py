@@ -39,6 +39,10 @@ W, H = 1280, 720
 # new picture sooner, which pins down when it was taken.
 SWEEP_EVERY_S = 150
 PREVIEW_CYCLE_MS = 5 * 60_000
+# A stream whose last few new pictures had no score to read (menus, agent
+# select, a mode without a scoreboard) is looked at every other sweep until
+# one does. A match lasts many sweeps, so it's still seen well within it.
+RESTING_AFTER_MISSES = 3
 _local = threading.local()
 
 
@@ -66,25 +70,37 @@ def hud_strip(data: bytes) -> Image.Image:
     return img.crop((x0, y0, x1, y1))
 
 
-def fetch(stream: dict, seen: dict[str, str]):
-    """(stream, HUD strip or None, taken_ms, uncertain_ms, picture id). The strip is None for a
-    failed download and for a picture already read last sweep."""
+def fetch(stream: dict, seen: dict[str, dict]):
+    """(stream, HUD strip or None, taken_ms, uncertain_ms, picture id, validators). The strip is
+    None for a failed download and for a picture already read last sweep.
+
+    Twitch's image server is asked for the picture only if it changed since
+    the one read last (If-Modified-Since / If-None-Match): an unchanged one
+    answers 304 with no image, which is about half of every sweep."""
     session = getattr(_local, "session", None)
     if session is None:
         session = _local.session = requests.Session()
     url = stream["thumbnail_url"].replace("{width}", str(W)).replace("{height}", str(H))
-    login = stream["user_login"].lower()
+    last = seen.get(stream["user_login"].lower()) or {}
+    ask = {}
+    if last.get("modified"):
+        ask["If-Modified-Since"] = last["modified"]
+    if last.get("etag"):
+        ask["If-None-Match"] = last["etag"]
     try:
-        r = session.get(url, timeout=15)
+        r = session.get(url, timeout=15, headers=ask)
+        if r.status_code == 304 and last.get("picture"):
+            return stream, None, 0, 0, last["picture"], (last.get("modified"), last.get("etag"))
         if not r.ok or len(r.content) < 2000:
-            return stream, None, 0, 0, None
+            return stream, None, 0, 0, None, (None, None)
+        validators = (r.headers.get("last-modified"), r.headers.get("etag"))
         picture = hashlib.blake2b(r.content, digest_size=12).hexdigest()
-        if seen.get(login) == picture:
-            return stream, None, 0, 0, picture
+        if last.get("picture") == picture:
+            return stream, None, 0, 0, picture, validators
         taken, uncertain = capture_time(r.headers, int(time.time() * 1000))
-        return stream, hud_strip(r.content), taken, uncertain, picture
+        return stream, hud_strip(r.content), taken, uncertain, picture, validators
     except Exception:  # network trouble or a broken image: skip this stream
-        return stream, None, 0, 0, None
+        return stream, None, 0, 0, None, (None, None)
 
 
 def read(args):
@@ -101,29 +117,49 @@ def read(args):
     return (stream["user_login"].lower(), stream["user_id"], taken, uncertain, int(left), int(right), None, float(conf))
 
 
-def sweep(session: requests.Session, store: Store, pool: ProcessPoolExecutor, seen: dict[str, str]) -> dict:
-    """One pass over every live stream. Pictures are read as soon as they arrive, while others download."""
+def resting(state: dict) -> bool:
+    """Skip this stream this sweep? Every other sweep while its pictures show no score."""
+    if state.get("misses", 0) < RESTING_AFTER_MISSES:
+        state["rested"] = False
+        return False
+    state["rested"] = not state.get("rested", False)
+    return state["rested"]
+
+
+def sweep(session: requests.Session, store: Store, pool: ProcessPoolExecutor, seen: dict[str, dict]) -> dict:
+    """One pass over every live stream. Pictures are read as soon as they arrive, while others download.
+
+    `seen`: per stream (login), what this sweep needs from the last: the
+    picture read last and its validators, and how many new pictures in a row
+    had no score."""
     t0 = time.time()
     streams = live_valorant_streams(session)
     t_list = time.time() - t0
+    asked = [s for s in streams if not resting(seen.setdefault(s["user_login"].lower(), {}))]
     reads, fresh = [], 0
     with ThreadPoolExecutor(max_workers=32) as downloads:
-        for done in as_completed([downloads.submit(fetch, s, seen) for s in streams]):
+        for done in as_completed([downloads.submit(fetch, s, seen) for s in asked]):
             got = done.result()
-            stream, strip, picture = got[0], got[1], got[4]
+            stream, strip, picture, (modified, etag) = got[0], got[1], got[4], got[5]
+            state = seen[stream["user_login"].lower()]
             if picture:
-                seen[stream["user_login"].lower()] = picture
+                state.update(picture=picture, modified=modified, etag=etag)
             if strip is not None:
                 fresh += 1
-                reads.append(pool.submit(read, got))
+                reads.append((state, pool.submit(read, got[:5])))
     t_download = time.time() - t0 - t_list
-    rows = [r for r in (f.result() for f in reads) if r]
+    rows = []
+    for state, f in reads:
+        row = f.result()
+        state["misses"] = 0 if row else state.get("misses", 0) + 1
+        if row:
+            rows.append(row)
     store.add(rows)
     store.prune()
     live = {s["user_login"].lower() for s in streams}
     for login in [k for k in seen if k not in live]:
         del seen[login]
-    return {"streams": len(streams), "new": fresh, "read": len(rows), "list_s": t_list, "download_s": t_download, "total_s": time.time() - t0}
+    return {"streams": len(streams), "asked": len(asked), "new": fresh, "read": len(rows), "list_s": t_list, "download_s": t_download, "total_s": time.time() - t0}
 
 
 def main() -> int:
@@ -131,7 +167,7 @@ def main() -> int:
     store = Store(os.environ.get("CROSSPOV_DB", os.path.join(HERE, "readings.db")))
     session = requests.Session()
     token_at = 0.0
-    seen: dict[str, str] = {}  # login -> id of the picture read last
+    seen: dict[str, dict] = {}  # login -> last picture, its validators, misses (see sweep)
     with ProcessPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) - 1)) as pool:
         while True:
             started = time.time()
@@ -141,7 +177,7 @@ def main() -> int:
                     token_at = started
                 st = sweep(session, store, pool, seen)
                 print(
-                    f"{time.strftime('%H:%M:%S')} sweep: {st['streams']} live streams, {st['new']} new pictures, "
+                    f"{time.strftime('%H:%M:%S')} sweep: {st['streams']} live streams ({st['asked']} looked at), {st['new']} new pictures, "
                     f"{st['read']} scores read, {st['total_s']:.0f}s (list {st['list_s']:.0f}s, download {st['download_s']:.0f}s)",
                     flush=True,
                 )

@@ -22,17 +22,25 @@ def preview(path: str) -> bytes:
     return out.getvalue()
 
 
+MODIFIED = "Mon, 30 Nov 2026 06:00:00 GMT"
+
+
 class FakeResponse:
-    def __init__(self, content):
-        self.content, self.ok, self.headers = content, True, {}
+    def __init__(self, content, status=200, headers=None):
+        self.content, self.status_code, self.ok, self.headers = content, status, status < 400, headers or {}
 
 
 class FakeSession:
-    def __init__(self, pictures):
-        self.pictures = pictures
+    """Twitch's image server: answers 304 when asked "only if changed" about the same picture."""
 
-    def get(self, url, timeout=0):
-        return FakeResponse(self.pictures[url.split("/")[-1]])
+    def __init__(self, pictures):
+        self.pictures, self.asked = pictures, []
+
+    def get(self, url, timeout=0, headers=None):
+        self.asked.append((url, dict(headers or {})))
+        if (headers or {}).get("If-Modified-Since") == MODIFIED:
+            return FakeResponse(b"", 304)
+        return FakeResponse(self.pictures[url.split("/")[-1]], headers={"last-modified": MODIFIED})
 
 
 class SweepTest(unittest.TestCase):
@@ -40,7 +48,7 @@ class SweepTest(unittest.TestCase):
         pic = preview(os.path.join(HERE, "testdata", "hud_10_11.png"))
         streams = [{"user_login": "Streamer", "user_id": "1", "thumbnail_url": "https://x.test/a-{width}x{height}"}]
         fake = FakeSession({"a-1280x720": pic})
-        with tempfile.TemporaryDirectory() as d, ThreadPoolExecutor(2) as pool, \
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d, ThreadPoolExecutor(2) as pool, \
                 mock.patch.object(scanner, "live_valorant_streams", return_value=streams), \
                 mock.patch.object(scanner.requests, "Session", return_value=fake):
             scanner._local.__dict__.clear()
@@ -49,14 +57,46 @@ class SweepTest(unittest.TestCase):
             self.assertEqual((first["new"], first["read"]), (1, 1))
             rows = store.between(0, 2**62)
             self.assertEqual([(r[0], r[4], r[5]) for r in rows], [("streamer", 10, 11)])
-            # Same picture next sweep: not read or stored again.
+            # Same picture next sweep: asked "only if changed", 304, nothing downloaded, read or stored.
             again = scanner.sweep(None, store, pool, seen)
             self.assertEqual((again["new"], again["read"]), (0, 0))
+            self.assertEqual(fake.asked[-1][1], {"If-Modified-Since": MODIFIED})
             self.assertEqual(len(store.between(0, 2**62)), 1)
             # Stream gone offline: forgotten.
             with mock.patch.object(scanner, "live_valorant_streams", return_value=[]):
                 scanner.sweep(None, store, pool, seen)
             self.assertEqual(seen, {})
+
+
+class RestingTest(unittest.TestCase):
+    def test_streams_without_a_score_are_looked_at_every_other_sweep(self):
+        state = {"misses": scanner.RESTING_AFTER_MISSES - 1}
+        self.assertEqual([scanner.resting(state) for _ in range(3)], [False, False, False], "still under the limit")
+        state["misses"] = scanner.RESTING_AFTER_MISSES
+        self.assertEqual([scanner.resting(state) for _ in range(4)], [True, False, True, False])
+        state["misses"] = 0  # a score was read
+        self.assertFalse(scanner.resting(state))
+        self.assertFalse(scanner.resting({}), "a new stream is always looked at")
+
+    def test_a_scoreless_stream_rests_until_it_shows_a_score(self):
+        blank = io.BytesIO()
+        Image.new("RGB", (scanner.W, scanner.H), (90, 20, 140)).save(blank, "JPEG", quality=95)
+        streams = [{"user_login": "Menus", "user_id": "2", "thumbnail_url": "https://x.test/m-{width}x{height}"}]
+
+        class NewEachTime(FakeSession):
+            def get(self, url, timeout=0, headers=None):
+                self.asked.append(url)
+                img = Image.new("RGB", (scanner.W, scanner.H), (len(self.asked) * 7 % 255, 20, 140))
+                out = io.BytesIO()
+                img.save(out, "JPEG", quality=95)
+                return FakeResponse(out.getvalue())
+
+        fake = NewEachTime({})
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d, ThreadPoolExecutor(2) as pool,                 mock.patch.object(scanner, "live_valorant_streams", return_value=streams),                 mock.patch.object(scanner.requests, "Session", return_value=fake):
+            scanner._local.__dict__.clear()
+            store, seen = Store(os.path.join(d, "r.db")), {}
+            looked = [scanner.sweep(None, store, pool, seen)["asked"] for _ in range(scanner.RESTING_AFTER_MISSES + 4)]
+        self.assertEqual(looked, [1] * scanner.RESTING_AFTER_MISSES + [0, 1, 0, 1])
 
 
 if __name__ == "__main__":

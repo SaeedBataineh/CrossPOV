@@ -630,6 +630,18 @@ export function secureSitePage(res: Response): Response {
     .transform(out);
 }
 
+/**
+ * The website's build files (/_next/static/...) have a fingerprint of their
+ * content in their names, so a name never shows different content: browsers
+ * may keep them for a year instead of re-checking each on every visit.
+ */
+export function cacheBuildFiles(pathname: string, res: Response): Response {
+  if (!pathname.startsWith("/_next/static/") || res.status !== 200) return res;
+  const out = new Response(res.body, res);
+  out.headers.set("cache-control", "public, max-age=31536000, immutable");
+  return out;
+}
+
 /** "https://crosspov.com//riot.txt" -> "https://crosspov.com/riot.txt"; null if nothing to change. */
 export function collapseSlashes(url: URL): string | null {
   const path = url.pathname.replace(/\/{2,}/g, "/");
@@ -658,7 +670,7 @@ export default {
     // Everything else is the website (the app's UI is the demo at /demo). "//riot.txt" (as Riot's verifier asks for) serves "/riot.txt".
     if (env.ASSETS) {
       const clean = collapseSlashes(url);
-      return secureSitePage(await env.ASSETS.fetch(clean ? new Request(clean, request) : request));
+      return cacheBuildFiles(url.pathname, secureSitePage(await env.ASSETS.fetch(clean ? new Request(clean, request) : request)));
     }
     return new Response("Not found", { status: 404 });
   },

@@ -530,3 +530,11 @@ test("Cloudflare's shared rate limiters refuse a visitor over the limit, costly 
   assert.notEqual((await get("/api/match/eu/not-an-id", { API_LIMIT: broken }, "7.7.7.4")).status, 429, "a broken limiter lets requests through");
   assert.ok(asked.includes("api:7.7.7.1") && asked.includes("costly:7.7.7.2"), "counted per visitor IP");
 });
+
+test("the website's fingerprinted build files are kept for a year, pages are not", async () => {
+  const { cacheBuildFiles } = await import("../src/index.ts");
+  const ok = () => new Response("x", { headers: { "cache-control": "public, max-age=0, must-revalidate" } });
+  assert.equal(cacheBuildFiles("/_next/static/chunks/app-1a2b.js", ok()).headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(cacheBuildFiles("/", ok()).headers.get("cache-control"), "public, max-age=0, must-revalidate");
+  assert.equal(cacheBuildFiles("/_next/static/x.js", new Response("", { status: 404 })).headers.get("cache-control"), null, "a missing file isn't kept");
+});
