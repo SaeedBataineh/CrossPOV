@@ -474,7 +474,9 @@ impl Recorder {
         let p = self.profile.clone().ok_or("no encoder settings yet")?;
         let enc = self.data(&json!({
             "rate_control": "VBR", "bitrate": p.kbps, "max_bitrate": p.kbps * 3 / 2, "keyint_sec": 2,
-            "preset2": if p.light { "p2" } else { "p5" }, "tune": "hq", "multipass": "disabled", "bf": if p.light { 0 } else { 2 }
+            // p4: close to p5's picture at these bitrates, with room left on
+            // the encoder for another app (a Discord stream) before it falls behind.
+            "preset2": if p.light { "p2" } else { "p4" }, "tune": "hq", "multipass": "disabled", "bf": if p.light { 0 } else { 2 }
         }));
         let aac = self.data(&json!({ "bitrate": 160 }));
         let rb = self.data(&json!({

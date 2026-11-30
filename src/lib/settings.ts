@@ -144,10 +144,12 @@ const BASE_MBPS: Record<Quality, number> = { low: 8, medium: 15, high: 25, max: 
 const RES_FACTOR: Record<Resolution, number> = { native: 1.3, "1440p": 1.5, "1080p": 1, "720p": 0.6 };
 
 /** Rough bitrate the recorder will target; also used for the size estimate in Settings. */
-export function targetMbps(s: Pick<Settings, "quality" | "resolution" | "fps" | "bitrateMbps">): number {
+export function targetMbps(s: Pick<Settings, "quality" | "resolution" | "fps" | "bitrateMbps" | "codec">): number {
   if (s.bitrateMbps > 0) return s.bitrateMbps;
   const fpsFactor = Math.max(0.6, Math.sqrt(s.fps / 60));
-  return BASE_MBPS[s.quality] * RES_FACTOR[s.resolution] * fpsFactor;
+  // H.265 looks the same at about 60% of H.264's bitrate (H265_FACTOR in ffmpeg.rs).
+  const codecFactor = s.codec === "h265" ? 0.6 : 1;
+  return BASE_MBPS[s.quality] * RES_FACTOR[s.resolution] * fpsFactor * codecFactor;
 }
 
 export function estimateClipMb(s: Settings): number {

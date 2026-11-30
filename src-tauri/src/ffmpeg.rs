@@ -171,6 +171,9 @@ pub fn resolve_encoder(choice: Encoder, detected: VideoEncoder) -> VideoEncoder 
 }
 
 /// Video bitrate in kbit/s. Mirrors `targetMbps` in src/lib/settings.ts.
+/// Auto bitrate for H.265, relative to H.264. Same in src/lib/settings.ts.
+const H265_FACTOR: f64 = 0.6;
+
 pub fn bitrate_kbps(s: &Settings) -> u32 {
     if s.bitrate_mbps > 0 {
         return s.bitrate_mbps * 1000;
@@ -188,7 +191,10 @@ pub fn bitrate_kbps(s: &Settings) -> u32 {
         Resolution::P720 => 0.6,
     };
     let fps = (f64::from(s.fps) / 60.0).sqrt().max(0.6);
-    (base * res * fps * 1000.0).round() as u32
+    // H.265 looks the same as H.264 at about 60% of the bitrate: as much
+    // picture for less disk, memory (the replay buffer) and clip size.
+    let codec = if s.codec == crate::settings::Codec::H265 { H265_FACTOR } else { 1.0 };
+    (base * res * fps * codec * 1000.0).round() as u32
 }
 
 /// The picture height for a chosen resolution (None: the game's own).
@@ -240,5 +246,14 @@ mod tests {
         let low = bitrate_kbps(&Settings { quality: Quality::Low, ..Settings::default() });
         assert_eq!(high, 25_000);
         assert!(low < high);
+    }
+
+    #[test]
+    fn h265_needs_less_bitrate_for_the_same_picture() {
+        let h264 = Settings { quality: Quality::Max, fps: 120, ..Settings::default() };
+        let h265 = Settings { codec: crate::settings::Codec::H265, ..h264.clone() };
+        assert_eq!(bitrate_kbps(&h264), 70_711);
+        assert_eq!(bitrate_kbps(&h265), 42_426);
+        assert_eq!(bitrate_kbps(&Settings { bitrate_mbps: 50, ..h265 }), 50_000, "a picked bitrate is still used as is");
     }
 }
