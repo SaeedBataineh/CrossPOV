@@ -117,6 +117,18 @@ fn obs_output_size(screen: (u32, u32), r: crate::settings::Resolution) -> (u32, 
     }
 }
 
+/// The picture size to record. Game window only: the window, except that a
+/// window within a few pixels of its screen counts as the whole screen.
+/// VALORANT's borderless window is 1 px short (1920x1079) whenever it isn't
+/// in front; recording at that size gave 1920x1078 for the whole session.
+fn capture_size(window: Option<(u32, u32)>, screen: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    let near = |w: (u32, u32), s: (u32, u32)| w.0.abs_diff(s.0) <= 8 && w.1.abs_diff(s.1) <= 8;
+    match (window, screen) {
+        (Some(w), Some(s)) if near(w, s) => Some(s),
+        (w, s) => w.or(s),
+    }
+}
+
 /// The same recording apart from a few pixels of size.
 fn same_capture(a: Option<&crate::obs::Capture>, b: Option<&crate::obs::Capture>) -> bool {
     let near = |x: (u32, u32), y: (u32, u32)| x.0.abs_diff(y.0) <= 8 && x.1.abs_diff(y.1) <= 8;
@@ -377,7 +389,7 @@ impl Recorder {
 
         // What it should record now.
         let desired = game.as_ref().filter(|_| want).map(|g| {
-            let size = if game_only { g.window_size.or(g.screen_size) } else { g.screen_size }.unwrap_or((1920, 1080));
+            let size = if game_only { capture_size(g.window_size, g.screen_size) } else { g.screen_size }.unwrap_or((1920, 1080));
             crate::obs::Capture {
                 source: if game_only {
                     crate::obs::Source::Game { exe: g.exe.clone(), class: crate::obs::window_names(g.hwnd).1 }
@@ -529,5 +541,13 @@ mod tests {
         assert_eq!(obs_output_size((2560, 1440), Resolution::P1080), (1920, 1080));
         assert_eq!(obs_output_size((1568, 1080), Resolution::P1080), (1568, 1080), "never enlarged");
         assert_eq!(obs_output_size((1920, 1080), Resolution::Native), (1920, 1080));
+    }
+
+    #[test]
+    fn a_window_a_pixel_short_of_the_screen_records_the_screen_size() {
+        assert_eq!(capture_size(Some((1920, 1079)), Some((1920, 1080))), Some((1920, 1080)));
+        assert_eq!(capture_size(Some((1280, 720)), Some((1920, 1080))), Some((1280, 720)), "a real window keeps its size");
+        assert_eq!(capture_size(None, Some((1920, 1080))), Some((1920, 1080)));
+        assert_eq!(capture_size(Some((1600, 900)), None), Some((1600, 900)));
     }
 }

@@ -357,7 +357,8 @@ pub fn storage_report(base: &Path) -> String {
 /// Deletes what earlier versions left behind and nothing uses any more, in
 /// the app's local data folder (`base`): other versions of the tools and
 /// the recorder, half-finished downloads, the old FFmpeg recorder's buffer
-/// and log, and replays that never became clips (over a day old). Never
+/// and log, and replays that never became clips (a save that timed out:
+/// over 10 minutes old, so never one being saved right now). Never
 /// clips, settings or anything current. Returns the bytes freed.
 pub fn clean_up(base: &Path) -> u64 {
     let mut freed = 0;
@@ -370,9 +371,9 @@ pub fn clean_up(base: &Path) -> u64 {
         freed += remove(&base.join(old));
     }
     if let Ok(entries) = fs::read_dir(base.join("obs-replays")) {
-        let day = Duration::from_secs(24 * 3600);
+        let stale = Duration::from_secs(10 * 60);
         for e in entries.flatten() {
-            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > day);
+            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > stale);
             if old {
                 freed += remove(&e.path());
             }
