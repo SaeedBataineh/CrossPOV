@@ -77,6 +77,11 @@ pub struct MatchSummary {
     pub players: Vec<MatchPlayer>,
     pub rounds: Vec<MatchRound>,
     pub kills: Vec<MatchKill>,
+    /// On this PC's clock (ms since 1970), when `kills[].at_ms` and
+    /// `rounds[].start_ms` count from. Worked out here when the match is saved
+    /// (see `autoclip::match_clock_zero`); the server doesn't send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_zero_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -293,8 +298,14 @@ impl MatchWatcher {
         self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Matches saved by older versions get their clock's start once, here.
     pub fn list(&self) -> Vec<MatchSummary> {
-        self.store.list()
+        let mut all = self.store.list();
+        for m in all.iter_mut().filter(|m| m.clock_zero_ms.is_none()) {
+            m.clock_zero_ms = crate::autoclip::match_clock_zero(m);
+            let _ = self.store.save(m);
+        }
+        all
     }
 
     /// Asks the server now. Returns the latest match (new or already known).
@@ -313,8 +324,9 @@ impl MatchWatcher {
             st.clone()
         };
         (self.listener)(MatchEvent::Status(status));
-        let m = result?;
+        let mut m = result?;
         if !self.store.has(&m.id) {
+            m.clock_zero_ms = crate::autoclip::match_clock_zero(&m);
             self.store.save(&m)?;
             (self.listener)(MatchEvent::Found(m.clone()));
         }

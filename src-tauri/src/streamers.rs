@@ -1277,6 +1277,7 @@ mod tests {
                 kill(1, 150_000, "st", "me"),
                 kill(1, 152_000, "me", "other"),
             ],
+            clock_zero_ms: None,
         }
     }
 

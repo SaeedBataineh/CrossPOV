@@ -10,6 +10,7 @@
     "typecheck": "tsc -b",
     "tauri": "tauri",
     "test:server": "node --test --experimental-strip-types server/test/*.test.ts",
+    "test:app": "node --test --experimental-strip-types test/*.test.ts",
     "typecheck:server": "tsc -p server/tsconfig.json"
   },
   "dependencies": {

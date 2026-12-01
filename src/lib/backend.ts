@@ -290,6 +290,8 @@ export interface MatchSummary {
   players: MatchPlayer[];
   rounds: { index: number; winner: string | null; startMs: number | null }[];
   kills: { round: number; atMs: number; inRoundMs: number; killer: string; victim: string; weapon: string | null }[];
+  /** On this PC's clock (ms), when kill and round times count from (from VALORANT's log; set by the app). */
+  clockZeroMs?: number | null;
 }
 
 export interface MatchesStatus {

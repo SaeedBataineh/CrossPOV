@@ -2,8 +2,19 @@
 //
 // Your clips: the file is written when you press the hotkey, so a clip covers
 // [saved - length, saved] in real time. Streamer clips remember where they
-// start in the match, so their real start is match start + that many seconds.
+// start in the match clock, so their real start is the clock's start + that.
 import type { ClipInfo, MatchSummary } from "./backend";
+
+/**
+ * On this PC's clock (ms), when the match data's kill and round times count
+ * from. Not the match's `startedAt`: agent select and loading come between
+ * (30-130 s). The app saves the real one with each match (from VALORANT's
+ * log); this guess, as in src-tauri/src/autoclip.rs, is for older data only.
+ */
+export function clockZero(m: MatchSummary): number {
+  if (m.clockZeroMs != null) return m.clockZeroMs;
+  return Date.parse(m.startedAt) + (m.rounds.length <= 1 ? 30_000 : 115_000);
+}
 
 /** Real time (ms) a clip starts and ends, if we can tell. */
 export function clipSpan(c: ClipInfo, matches: MatchSummary[]): [number, number] | null {
@@ -11,7 +22,7 @@ export function clipSpan(c: ClipInfo, matches: MatchSummary[]): [number, number]
   if (c.kind === "mine") return len ? [c.createdMs - len, c.createdMs] : null;
   const m = c.matchId ? matches.find((x) => x.id === c.matchId) : undefined;
   if (!m || c.matchStartSec == null || !len) return null;
-  const start = Date.parse(m.startedAt) + c.matchStartSec * 1000;
+  const start = clockZero(m) + c.matchStartSec * 1000;
   return [start, start + len];
 }
 
@@ -91,7 +102,7 @@ export function fightMarks(c: ClipInfo, match: MatchSummary | undefined, mePuuid
   if (!match || !mePuuid) return [];
   const span = clipSpan(c, matches);
   if (!span) return [];
-  const start = Date.parse(match.startedAt);
+  const start = clockZero(match);
   return match.kills
     .filter((k) => (k.killer === mePuuid || k.victim === mePuuid) && (!streamerPuuid || k.killer === streamerPuuid || k.victim === streamerPuuid))
     .map((k) => (start + k.atMs - span[0]) / 1000)
