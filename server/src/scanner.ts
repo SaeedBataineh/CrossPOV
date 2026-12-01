@@ -189,6 +189,8 @@ export interface KnownLink {
   login: string;
   userId?: string;
   kind: "main" | "smurf";
+  /** How it was found: "name" (named like the player), "scoreboard", "submitted". Missing from an older VPS. */
+  source?: string;
 }
 
 /** Saved Twitch channels of these players (mains and smurfs). Empty if the VPS isn't set up or answers slowly. */
@@ -213,5 +215,19 @@ export async function scannerSaveLinks(env: ScannerEnv, links: (KnownLink & { so
     await call(env, "POST", "/links/save", JSON.stringify({ links: links.slice(0, 20) }), 4000);
   } catch {
     // Best effort: the link is found again next time.
+  }
+}
+
+/**
+ * Drops saved links that were wrong: a channel saved only because it's named
+ * like the player, seen streaming another game while that player played this
+ * match. The VPS only ever drops a link saved from a name.
+ */
+export async function scannerForgetLinks(env: ScannerEnv, links: { puuid: string; login: string }[]): Promise<void> {
+  if (!env.SCANNER_URL || !env.SCANNER_KEY || !links.length) return;
+  try {
+    await call(env, "POST", "/links/forget", JSON.stringify({ links: links.slice(0, 20) }), 4000);
+  } catch {
+    // Best effort: it's refused again (and forgotten) at the next check.
   }
 }

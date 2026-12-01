@@ -159,10 +159,27 @@ class ApiTest(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as e:
                 post("/links/lookup", {"puuids": ["p-main"]}, sign=False)
             self.assertEqual(e.exception.code, 401, "only the CrossPOV server may ask")
+            self.assertEqual({l["puuid"]: l["source"] for l in found}, {"p-main": "name", "p-smurf": "submitted"})
+            # A channel named like a player but seen streaming another game: only name-only links go.
+            self.assertEqual(post("/links/forget", {"links": [{"puuid": "p-main", "login": "nature"}, {"puuid": "p-smurf", "login": "nature"}]})["removed"], 1)
+            self.assertEqual([l["puuid"] for l in post("/links/lookup", {"puuids": ["p-main", "p-smurf"]})["links"]], ["p-smurf"])
+            self.assertEqual(post("/links/save", {"links": [{"puuid": "p-main", "login": "nature", "kind": "main", "source": "name"}]})["saved"], 1,
+                             "forgetting isn't a block: a real match can save it again")
             self.store.opt_out("nature")
             self.assertEqual(post("/links/lookup", {"puuids": ["p-main", "p-smurf"]})["links"], [], "a removed streamer is gone")
         finally:
             server.shutdown()
+
+    def test_forgetting_a_channel_by_hand(self):
+        self.store.save_links([{"puuid": "a", "login": "deku", "kind": "main", "source": "name"},
+                               {"puuid": "b", "login": "deku", "kind": "smurf", "source": "scoreboard"},
+                               {"puuid": "c", "login": "other", "kind": "main", "source": "name"}])
+        self.assertEqual(self.store.forget_channel("DEKU", name_only=True), 1)
+        self.assertEqual(sorted(l["puuid"] for l in self.store.links_for(["a", "b", "c"])), ["b", "c"])
+        self.assertEqual(self.store.forget_channel("deku"), 1)
+        self.assertEqual([l["puuid"] for l in self.store.links_for(["a", "b", "c"])], ["c"])
+        self.store.save_links([{"puuid": "a", "login": "deku", "kind": "main", "source": "name"}])
+        self.assertEqual(len(self.store.links_for(["a"])), 1, "not blocked, unlike remove")
 
     def test_sealing_matches_the_server(self):
         # Sealed by server/src/scanner.ts seal("k" * 40, ..., "req.1700000000.POST /match").

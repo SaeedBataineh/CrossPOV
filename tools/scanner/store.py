@@ -82,11 +82,11 @@ class Store:
         marks = ",".join("?" * len(puuids))
         with self.connect() as db:
             rows = db.execute(
-                f"SELECT puuid, login, user_id, kind FROM links WHERE puuid IN ({marks}) "
+                f"SELECT puuid, login, user_id, kind, source FROM links WHERE puuid IN ({marks}) "
                 "AND login NOT IN (SELECT login FROM optout)",
                 puuids,
             ).fetchall()
-        return [{"puuid": r[0], "login": r[1], "userId": r[2], "kind": r[3]} for r in rows]
+        return [{"puuid": r[0], "login": r[1], "userId": r[2], "kind": r[3], "source": r[4]} for r in rows]
 
     def save_links(self, links: list[dict], now_ms: int | None = None) -> int:
         """Adds or confirms links. A main stays a main; an opted-out channel is never saved."""
@@ -112,6 +112,25 @@ class Store:
                 )
                 saved += 1
         return saved
+
+    def forget_links(self, links: list[dict]) -> int:
+        """Drops links saved only from a name match ({puuid, login}): the server saw
+        that channel stream another game while the player was in a VALORANT match.
+        Links confirmed another way (scoreboard, submitted) are kept. Returns rows removed."""
+        removed = 0
+        with self.lock, self.connect() as db:
+            for l in links[:20]:
+                puuid, login = str(l.get("puuid", "")), str(l.get("login", "")).lower()
+                removed += db.execute("DELETE FROM links WHERE puuid = ? AND login = ? AND source = 'name'", (puuid, login)).rowcount
+        return removed
+
+    def forget_channel(self, login: str, name_only: bool = False) -> int:
+        """Forgets the accounts saved for a channel, without blocking it (unlike opt_out).
+        name_only: only the ones saved from a name match. Returns rows removed."""
+        login = login.lower().strip()
+        with self.lock, self.connect() as db:
+            extra = " AND source = 'name'" if name_only else ""
+            return db.execute(f"DELETE FROM links WHERE login = ?{extra}", (login,)).rowcount
 
     def opt_out(self, login: str) -> int:
         """Forgets every account of a channel and never saves it again. Returns rows removed."""

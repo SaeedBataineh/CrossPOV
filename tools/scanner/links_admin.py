@@ -1,6 +1,10 @@
 """The saved streamer accounts on the VPS.
 
     python links_admin.py remove <twitch login>   forget a streamer, never save them again
+    python links_admin.py forget <twitch login> [--name-only]
+                                                  forget the accounts saved for a channel (a wrong
+                                                  link), but keep it allowed; --name-only: only the
+                                                  ones saved because the Riot name matched
     python links_admin.py export                  all saved accounts as JSON (for the backup)
     python links_admin.py import <file.json>      restore a backup (adds to what's there)
 
@@ -54,13 +58,18 @@ def main(argv: list[str]) -> int:
             added, out = restore(db_path, json.load(f))
         print(f"restored {added} account(s) and {out} removal(s)")
         return 0
-    if len(argv) != 3 or argv[1] != "remove":
+    forget = len(argv) in (3, 4) and argv[1] == "forget" and argv[3:] in ([], ["--name-only"])
+    if not forget and (len(argv) != 3 or argv[1] != "remove"):
         print(__doc__)
         return 2
     login = argv[2].strip().lower().removeprefix("https://www.twitch.tv/").removeprefix("twitch.tv/").strip("/")
     if not (3 <= len(login) <= 25 and login.replace("_", "").isalnum()):
         print(f"'{login}' isn't a Twitch channel name")
         return 2
+    if forget:
+        removed = Store(db_path).forget_channel(login, name_only=argv[3:] == ["--name-only"])
+        print(f"{login}: forgot {removed} saved account(s).")
+        return 0
     removed = Store(db_path).opt_out(login)
     print(f"{login}: removed {removed} saved account(s); it will not be saved again.")
     return 0
