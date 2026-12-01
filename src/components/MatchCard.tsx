@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { CaretDown, Clock, SpinnerGap } from "@phosphor-icons/react";
 import { findMe, type ClipInfo, type MatchPlayer, type MatchStreamers, type MatchSummary, type WebStreamer } from "../lib/backend";
 import { progress, result, streamerLabel } from "../lib/matchInfo";
-import type { Pair } from "../lib/pairs";
+import { clockZero, type Pair } from "../lib/pairs";
 import { matchTimeAgo } from "../lib/useMatches";
 import { TwitchIcon } from "./Icons";
 import { Avatar, cardTitle, GalleryCard, PendingCard } from "./ui";
@@ -216,7 +216,7 @@ export function MatchCard({
   for (const c of myClips) {
     if (paired.has(c.path)) continue;
     saved++;
-    const into = Math.max(0, Math.round((c.createdMs - (c.durationSec ?? 0) * 1000 - Date.parse(match.startedAt)) / 1000));
+    const into = Math.max(0, Math.round((c.createdMs - (c.durationSec ?? 0) * 1000 - clockZero(match)) / 1000));
     tiles.push(<GalleryCard key={c.path} clip={c} title={cardTitle(c)} meta={`Saved with your hotkey · ${Math.floor(into / 60)}:${String(into % 60).padStart(2, "0")} into the match`} notify={notify} onPlay={() => onOpen(c)} />);
   }
 

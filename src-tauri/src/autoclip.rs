@@ -181,6 +181,12 @@ fn clock_zero(m: &MatchSummary, ingame: Option<u64>) -> Option<u64> {
     Some(started + if m.rounds.len() <= 1 { GUESS_LATE_NO_AGENT_SELECT_MS } else { GUESS_LATE_MS })
 }
 
+/// The match clock's start on this PC's clock, from VALORANT's log if it
+/// still has this match (else a guess). Saved with the match.
+pub fn match_clock_zero(m: &MatchSummary) -> Option<u64> {
+    clock_zero(m, ingame_ms(m))
+}
+
 /// When this match went in game, from VALORANT's log on this PC (ms since 1970).
 fn ingame_ms(m: &MatchSummary) -> Option<u64> {
     let started = started_ms(m)?;
@@ -188,17 +194,22 @@ fn ingame_ms(m: &MatchSummary) -> Option<u64> {
     let mut found: Vec<u64> = fs::read_dir(dir)
         .ok()?
         .flatten()
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-            name.starts_with("shootergame") && name.ends_with(".log")
-        })
-        // Only logs still written to after the match started.
-        .filter(|e| e.metadata().and_then(|x| x.modified()).map(ms).is_ok_and(|t| t >= started))
+        .filter(|e| log_may_have(&e.file_name().to_string_lossy(), || e.metadata().and_then(|x| x.modified()).map(ms).ok(), started))
         .filter_map(|e| fs::read(e.path()).ok())
         .filter_map(|text| ingame_in_log(&text, started))
         .collect();
     found.sort();
     found.first().copied()
+}
+
+/// Whether a file in VALORANT's log folder may have a match that began at
+/// `started`. The current log, always: VALORANT keeps it open, and Windows
+/// often doesn't update an open file's modified time (a match in it looked
+/// older than the log and was skipped). Backups (closed when VALORANT
+/// restarted) only if written after the match began.
+fn log_may_have(name: &str, modified: impl FnOnce() -> Option<u64>, started: u64) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "shootergame.log" || (name.starts_with("shootergame-backup") && name.ends_with(".log") && modified().is_some_and(|t| t >= started))
 }
 
 /// The first "Loopstate changed ... to INGAME" in a VALORANT log from 30 s
@@ -281,12 +292,13 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
     let Some(me) = find_me(m, &settings.riot_id) else { return Vec::new() };
     let (me_id, agent) = (me.puuid.clone(), me.agent.clone());
     let existing = clips::list(clip_root);
-    let ingame = ingame_ms(m);
-    let Some(zero) = clock_zero(m, ingame) else { return Vec::new() };
+    // Saved with the match (the same start the editor's kill marks use).
+    let ingame = m.clock_zero_ms.is_none().then(|| ingame_ms(m)).flatten();
+    let Some(zero) = m.clock_zero_ms.or_else(|| clock_zero(m, ingame)) else { return Vec::new() };
     crate::trail(&format!(
         "auto-clip: match clock starts {:.1} s after the match data's start ({})",
         zero.saturating_sub(started_ms(m).unwrap_or(zero)) as f64 / 1000.0,
-        if ingame.is_some() { "from VALORANT's log" } else { "guessed: VALORANT's log didn't have this match" }
+        if m.clock_zero_ms.is_some() { "saved with the match" } else if ingame.is_some() { "from VALORANT's log" } else { "guessed: VALORANT's log didn't have this match" }
     ));
     name_hotkey_clips(m, zero, &agent, clip_root, &existing);
 
@@ -515,6 +527,15 @@ mod tests {
         assert_eq!(ingame_in_log(log, started + 3_600_000), None, "nothing near a later match");
         assert_eq!(log_time(b"[2026.11.29-21.47.57:659][508]x"), Some(1_795_988_877_659));
         assert_eq!(log_time(b"no time"), None);
+    }
+
+    #[test]
+    fn reads_the_open_log_whatever_its_date() {
+        let started = 1_000_000_000;
+        assert!(log_may_have("ShooterGame.log", || Some(1), started), "open: its date can be stale");
+        assert!(log_may_have("ShooterGame-backup-2026.11.30-05.44.10.log", || Some(started + 1), started));
+        assert!(!log_may_have("ShooterGame-backup-2026.11.29-03.41.21.log", || Some(started - 1), started), "closed before the match");
+        assert!(!log_may_have("cef3.log", || Some(started + 1), started));
     }
 
     /// A real deathmatch on Bind (2026-11-29). In the recording, you died to

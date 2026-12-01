@@ -1,7 +1,7 @@
 {
   "name": "crosspov",
   "private": true,
-  "version": "0.10.7",
+  "version": "0.10.8",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,6 +10,7 @@
     "typecheck": "tsc -b",
     "tauri": "tauri",
     "test:server": "node --test --experimental-strip-types server/test/*.test.ts",
+    "test:app": "node --test --experimental-strip-types test/*.test.ts",
     "typecheck:server": "tsc -p server/tsconfig.json"
   },
   "dependencies": {

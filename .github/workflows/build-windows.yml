@@ -68,6 +68,8 @@ jobs:
         run: npm run typecheck:server
       - name: Test the server
         run: npm run test:server
+      - name: Test the app's clip timing
+        run: npm run test:app
 
   build:
     needs: ffmpeg
