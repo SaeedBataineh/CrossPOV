@@ -229,9 +229,39 @@ pub fn thumbnail_args(clip: &Path, out: &Path) -> Vec<String> {
     a.push(out.to_string_lossy().into_owned());
     a
 }
+
+/// A video file's real length in seconds, as FFmpeg reads it. A clip cut
+/// without re-encoding starts at the keyframe before where it was asked to
+/// (up to 2 s earlier), and a saved replay isn't exactly the buffer's length,
+/// so where a clip's moments are is worked out from this, not from the ask.
+pub fn media_duration(ffmpeg: &Path, file: &Path) -> Option<f64> {
+    let out = Command::new(ffmpeg).arg("-hide_banner").arg("-i").arg(file).no_window().output().ok()?;
+    parse_duration(&String::from_utf8_lossy(&out.stderr))
+}
+
+/// "  Duration: 00:01:05.71, start: ..." → 65.71
+fn parse_duration(text: &str) -> Option<f64> {
+    let hms = text.split("Duration: ").nth(1)?.split(',').next()?.trim();
+    let mut parts = hms.split(':').map(|p| p.parse::<f64>().ok());
+    let (h, m, s) = (parts.next()??, parts.next()??, parts.next()??);
+    let total = h * 3600.0 + m * 60.0 + s;
+    (total > 0.0).then_some(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_a_files_length() {
+        let text = "Input #0, mov,mp4, from 'out.mp4':
+  Duration: 00:01:05.71, start: 0.000998, bitrate: 451 kb/s
+";
+        assert_eq!(parse_duration(text), Some(65.71));
+        assert_eq!(parse_duration("  Duration: 01:00:06.06, start: 0"), Some(3606.06));
+        assert_eq!(parse_duration("  Duration: N/A, bitrate: N/A"), None);
+        assert_eq!(parse_duration("nothing"), None);
+    }
 
     #[test]
     fn a_picked_bitrate_is_used_as_is() {

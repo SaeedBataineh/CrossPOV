@@ -79,9 +79,13 @@ pub struct MatchSummary {
     pub kills: Vec<MatchKill>,
     /// On this PC's clock (ms since 1970), when `kills[].at_ms` and
     /// `rounds[].start_ms` count from. Worked out here when the match is saved
-    /// (see `autoclip::match_clock_zero`); the server doesn't send it.
+    /// (see valolog.rs); the server doesn't send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock_zero_ms: Option<u64>,
+    /// How `clock_zero_ms` was found: "rounds", "ingame" (VALORANT's log) or
+    /// "guess". None: not looked for yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_source: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -178,6 +182,29 @@ impl MatchStore {
         // Ids come from the server; keep only safe characters for the file name.
         let safe: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
         self.dir.join(format!("{safe}.json"))
+    }
+
+    /// VALORANT's log times kept for working out match clocks (valolog.rs).
+    fn timeline_path(&self) -> PathBuf {
+        self.dir.join("valorant-times.dat")
+    }
+
+    /// Keeps what VALORANT's log says about recent matches (run while playing).
+    pub fn keep_timeline(&self) {
+        crate::valolog::harvest(&self.timeline_path(), crate::valolog::KEEP_EVERY_MS);
+    }
+
+    /// Works out where `m`'s clock starts on this PC's clock (`clock_zero_ms`).
+    /// Without VALORANT's log, a start found earlier is kept, else guessed.
+    pub fn measure_clock(&self, m: &mut MatchSummary) {
+        let times = crate::valolog::harvest(&self.timeline_path(), crate::valolog::REREAD_MS);
+        if let Some((zero, how)) = crate::valolog::match_zero(m, &times) {
+            m.clock_zero_ms = Some(zero);
+            m.clock_source = Some(how.label().into());
+        } else {
+            m.clock_source = Some("guess".into());
+            m.clock_zero_ms = m.clock_zero_ms.or_else(|| crate::autoclip::guess_zero(m));
+        }
     }
 
     pub fn has(&self, id: &str) -> bool {
@@ -301,8 +328,8 @@ impl MatchWatcher {
     /// Matches saved by older versions get their clock's start once, here.
     pub fn list(&self) -> Vec<MatchSummary> {
         let mut all = self.store.list();
-        for m in all.iter_mut().filter(|m| m.clock_zero_ms.is_none()) {
-            m.clock_zero_ms = crate::autoclip::match_clock_zero(m);
+        for m in all.iter_mut().filter(|m| m.clock_source.is_none()) {
+            self.store.measure_clock(m);
             let _ = self.store.save(m);
         }
         all
@@ -326,7 +353,7 @@ impl MatchWatcher {
         (self.listener)(MatchEvent::Status(status));
         let mut m = result?;
         if !self.store.has(&m.id) {
-            m.clock_zero_ms = crate::autoclip::match_clock_zero(&m);
+            self.store.measure_clock(&mut m);
             self.store.save(&m)?;
             (self.listener)(MatchEvent::Found(m.clone()));
         }
@@ -350,6 +377,8 @@ impl MatchWatcher {
         loop {
             let running = procs::game_running();
             if running {
+                // Its log is rewritten each time VALORANT starts: keep the times now.
+                self.store.keep_timeline();
                 closed_at = None;
             } else if was_running {
                 closed_at = Some(Instant::now());
