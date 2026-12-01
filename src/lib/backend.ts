@@ -292,6 +292,8 @@ export interface MatchSummary {
   kills: { round: number; atMs: number; inRoundMs: number; killer: string; victim: string; weapon: string | null }[];
   /** On this PC's clock (ms), when kill and round times count from (from VALORANT's log; set by the app). */
   clockZeroMs?: number | null;
+  /** How `clockZeroMs` was found: "rounds" (to a few hundredths), "ingame" (about a second) or "guess". */
+  clockSource?: "rounds" | "ingame" | "guess" | null;
 }
 
 export interface MatchesStatus {

@@ -23,6 +23,7 @@ mod settings;
 mod streamers;
 mod tools;
 mod updater;
+mod valolog;
 mod win_graphics;
 #[cfg(windows)]
 mod win_audio;

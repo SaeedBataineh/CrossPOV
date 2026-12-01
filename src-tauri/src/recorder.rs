@@ -466,6 +466,8 @@ impl Recorder {
     /// F9 while OBS records: OBS saves its replay buffer, which becomes the clip.
     fn save_obs_clip(&self, clip_root: &Path, session: &Mutex<crate::obs::Obs>, settings: &Settings, game: Option<String>) -> Result<ClipInfo, String> {
         let ffmpeg_path = self.ffmpeg.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(p, _)| p.clone()).ok_or("FFmpeg not ready")?;
+        // The replay ends now; its file is written (and copied) a moment later.
+        let pressed = now_ms();
         let saved = {
             let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(h) = s.health() {
@@ -491,11 +493,21 @@ impl Recorder {
             fs::copy(&saved, &out).map_err(|e| format!("Could not save clip: {e}"))?;
             let _ = fs::remove_file(&saved);
         }
-        Ok(Self::finish_clip(clip_root, &out, &ffmpeg_path, settings, game, f64::from(settings.buffer_seconds)))
+        Ok(Self::finish_clip(clip_root, &out, &ffmpeg_path, settings, game, f64::from(settings.buffer_seconds), pressed))
     }
 
-    /// Thumbnail, details and storage limit for a saved clip.
-    fn finish_clip(clip_root: &Path, out: &Path, ffmpeg_path: &Path, settings: &Settings, game: Option<String>, duration: f64) -> ClipInfo {
+    /// Thumbnail, details and storage limit for a saved clip. `duration`: the
+    /// buffer's length; `ended_ms`: when the replay was asked for.
+    fn finish_clip(clip_root: &Path, out: &Path, ffmpeg_path: &Path, settings: &Settings, game: Option<String>, duration: f64, ended_ms: u64) -> ClipInfo {
+        // Where the clip's moments are on the PC's clock (the match's kill
+        // marks, pairing with a streamer's clip) comes from its end and its
+        // length: the replay's real length (it starts at a keyframe, or is
+        // shorter just after recording began), and its end when F9 was
+        // pressed, not when the file was finished.
+        let duration = ffmpeg::media_duration(ffmpeg_path, out).filter(|&d| d > 0.5 && d <= duration + 10.0).unwrap_or(duration);
+        if let Ok(f) = fs::File::options().write(true).open(out) {
+            let _ = f.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ended_ms));
+        }
         let thumb = clips::thumb_path(clip_root, out);
         if let Some(dir) = thumb.parent() {
             let _ = fs::create_dir_all(dir);
@@ -512,7 +524,7 @@ impl Recorder {
             path: out.to_string_lossy().into_owned(),
             kind: clips::ClipKind::Mine,
             size_bytes: size,
-            created_ms: now_ms(),
+            created_ms: ended_ms,
             duration_sec: Some(duration),
             thumb: thumb.is_file().then(|| thumb.to_string_lossy().into_owned()),
             streamer: None,
