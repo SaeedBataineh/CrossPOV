@@ -86,6 +86,27 @@ pub struct MatchSummary {
     /// "guess". None: not looked for yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock_source: Option<String>,
+    /// `valolog::VERSION` when `clock_zero_ms` was worked out (0: before 0.10.10).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub clock_version: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// A clock worked out by 0.10.9 (version 1) whose log times are gone: its
+/// constants put competitive matches 1.5 s late (see valolog.rs).
+fn correct_old_clock(m: &mut MatchSummary) {
+    if m.clock_version >= 1 || m.rounds.len() <= 1 {
+        return;
+    }
+    let late = match m.clock_source.as_deref() {
+        Some("rounds") if m.clock_version == 0 => 1_520, // 0.10.9 saved no version
+        Some("ingame") if m.clock_version == 0 => 1_500,
+        _ => return,
+    };
+    m.clock_zero_ms = m.clock_zero_ms.map(|z| z.saturating_sub(late));
 }
 
 #[derive(Deserialize)]
@@ -202,9 +223,11 @@ impl MatchStore {
             m.clock_zero_ms = Some(zero);
             m.clock_source = Some(how.label().into());
         } else {
-            m.clock_source = Some("guess".into());
+            correct_old_clock(m);
+            m.clock_source = Some(m.clock_source.clone().filter(|s| s != "guess").unwrap_or_else(|| "guess".into()));
             m.clock_zero_ms = m.clock_zero_ms.or_else(|| crate::autoclip::guess_zero(m));
         }
+        m.clock_version = crate::valolog::VERSION;
     }
 
     pub fn has(&self, id: &str) -> bool {
@@ -328,7 +351,7 @@ impl MatchWatcher {
     /// Matches saved by older versions get their clock's start once, here.
     pub fn list(&self) -> Vec<MatchSummary> {
         let mut all = self.store.list();
-        for m in all.iter_mut().filter(|m| m.clock_source.is_none()) {
+        for m in all.iter_mut().filter(|m| m.clock_source.is_none() || m.clock_version < crate::valolog::VERSION) {
             self.store.measure_clock(m);
             let _ = self.store.save(m);
         }
@@ -471,6 +494,19 @@ mod tests {
         assert_eq!(split_riot_id("a#b#c"), Some(("a#b".into(), "c".into())));
         assert_eq!(split_riot_id("nohash"), None);
         assert_eq!(split_riot_id("#EUW"), None);
+    }
+
+    #[test]
+    fn a_clock_from_0_10_9_is_corrected_without_its_log() {
+        let mut m = MatchSummary { rounds: vec![MatchRound::default(), MatchRound::default()], clock_zero_ms: Some(10_000), clock_source: Some("rounds".into()), ..Default::default() };
+        correct_old_clock(&mut m);
+        assert_eq!(m.clock_zero_ms, Some(8_480), "1.52 s earlier");
+        m.clock_version = 2;
+        correct_old_clock(&mut m);
+        assert_eq!(m.clock_zero_ms, Some(8_480), "only once");
+        let mut dm = MatchSummary { rounds: vec![MatchRound::default()], clock_zero_ms: Some(10_000), clock_source: Some("ingame".into()), ..Default::default() };
+        correct_old_clock(&mut dm);
+        assert_eq!(dm.clock_zero_ms, Some(10_000), "deathmatch was right");
     }
 
     #[test]

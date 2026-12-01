@@ -1279,6 +1279,7 @@ mod tests {
             ],
             clock_zero_ms: None,
             clock_source: None,
+            clock_version: 0,
         }
     }
 
