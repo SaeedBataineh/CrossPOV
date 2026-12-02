@@ -99,6 +99,9 @@ pub const KNOWN_GAMES: &[(&str, &str)] = &[
     ("Chivalry2-Win64-Shipping.exe", "Chivalry 2"),
     ("Mordhau-Win64-Shipping.exe", "Mordhau"),
     ("SonsOfTheForest.exe", "Sons of the Forest"),
+    ("FPSAimTrainer-Win64-Shipping.exe", "KovaaK's"),
+    ("FPSAimTrainer.exe", "KovaaK's"),
+    ("AimLab_tb.exe", "Aim Lab"),
 ];
 
 /// Apps that go fullscreen but aren't games: browsers, video players,
@@ -126,7 +129,20 @@ pub const BROWSERS: &[(&str, &str)] = &[
     ("brave.exe", "Brave"),
     ("vivaldi.exe", "Vivaldi"),
     ("arc.exe", "Arc"),
+    ("thorium.exe", "Thorium"),
+    ("chromium.exe", "Chromium"),
+    ("librewolf.exe", "LibreWolf"),
+    ("waterfox.exe", "Waterfox"),
+    ("floorp.exe", "Floorp"),
+    ("zen.exe", "Zen"),
+    ("whale.exe", "Whale"),
+    ("iexplore.exe", "Internet Explorer"),
 ];
+
+/// Never a game: on the not-a-game list, or a browser.
+fn not_a_game(exe: &str) -> bool {
+    NOT_GAMES.contains(&exe.to_lowercase().as_str()) || browser_name(exe).is_some()
+}
 
 fn browser_name(exe: &str) -> Option<&'static str> {
     BROWSERS.iter().find(|(e, _)| e.eq_ignore_ascii_case(exe)).map(|(_, n)| *n)
@@ -271,37 +287,16 @@ pub fn detect(s: &Settings) -> Option<Game> {
         };
         screen.map(|spot| (exe, name, found, spot))
     });
-    let found = if let Some((exe, name, found, spot)) = listed {
-        Some(Game {
-            exe,
-            name,
-            found,
-            output_idx: spot.output_idx,
-            hmonitor: spot.hmonitor,
-            screen_origin: spot.screen_origin,
-            screen_height: spot.screen_height,
-            hwnd: spot.hwnd,
-            window_size: spot.window_size,
-            screen_size: spot.screen_size,
-            refresh_hz: spot.refresh_hz,
-            pid: None,
-        })
-    } else if let Some(g) = current.as_ref().filter(|g| g.found == Found::Fullscreen && !ignored(s, &g.exe)) {
-        // 3, still open: keep it, even while you're tabbed out.
-        let alive = g.pid.is_some_and(|pid| procs::shared(|p| p.pid_running(pid)));
-        if alive { Some(g.clone()) } else { None }
-    } else {
-        None
-    };
-    let found = found.or_else(|| {
-        // 3, new: whatever is fullscreen in front, unless it's not a game.
+    // 3: an app running fullscreen in front (unless it's not a game). Only
+    // looked at when the front window isn't the fullscreen game already kept.
+    let kept = current.as_ref().filter(|g| g.found == Found::Fullscreen && !ignored(s, &g.exe) && !not_a_game(&g.exe));
+    let fullscreen_front = || -> Option<Game> {
         if !s.record_fullscreen {
             return None;
         }
         let front = window::fullscreen_front()?;
         let exe = procs::shared(|p| p.names(&[front.pid])).remove(&front.pid)?;
-        let lower = exe.to_lowercase();
-        if NOT_GAMES.contains(&lower.as_str()) || ignored(s, &exe) {
+        if not_a_game(&exe) || ignored(s, &exe) {
             return None;
         }
         Some(Game {
@@ -318,7 +313,32 @@ pub fn detect(s: &Settings) -> Option<Game> {
             refresh_hz: front.spot.refresh_hz,
             pid: Some(front.pid),
         })
-    });
+    };
+    let found = if let Some((exe, name, found, spot)) = listed {
+        Some(Game {
+            exe,
+            name,
+            found,
+            output_idx: spot.output_idx,
+            hmonitor: spot.hmonitor,
+            screen_origin: spot.screen_origin,
+            screen_height: spot.screen_height,
+            hwnd: spot.hwnd,
+            window_size: spot.window_size,
+            screen_size: spot.screen_size,
+            refresh_hz: spot.refresh_hz,
+            pid: None,
+        })
+    } else if let Some(g) = kept {
+        // Still open: keep it, even while you're tabbed out, unless another
+        // fullscreen game has come to the front (then that one is played now).
+        let alive = g.pid.is_some_and(|pid| procs::shared(|p| p.pid_running(pid)));
+        let in_front = g.pid.is_some() && window::front_pid() == g.pid;
+        let other = if in_front { None } else { fullscreen_front().filter(|f| f.pid != g.pid) };
+        other.or_else(|| alive.then(|| g.clone()))
+    } else {
+        fullscreen_front()
+    };
     // 4: no game at all: the web browser.
     let found = found.or_else(|| browser(s, current.as_ref()));
     // Note the game in the activity log when it changes (shows up in crash reports).
@@ -661,11 +681,14 @@ mod tests {
     #[test]
     fn browsers_are_not_games() {
         for (exe, _) in BROWSERS {
-            assert!(NOT_GAMES.contains(&exe.to_lowercase().as_str()), "{exe}: a fullscreen browser isn't a game");
+            assert!(not_a_game(exe), "{exe}: a fullscreen browser isn't a game");
             assert!(!KNOWN_GAMES.iter().any(|(g, _)| g.eq_ignore_ascii_case(exe)));
         }
         assert_eq!(browser_name("CHROME.EXE"), Some("Chrome"));
         assert_eq!(browser_name("cs2.exe"), None);
+        assert!(not_a_game("Thorium.exe"), "Thorium is a browser, not a fullscreen game");
+        assert!(!not_a_game("FPSAimTrainer-Win64-Shipping.exe"));
+        assert!(KNOWN_GAMES.iter().any(|(e, n)| e.eq_ignore_ascii_case("FPSAimTrainer-Win64-Shipping.exe") && *n == "KovaaK's"));
     }
 
     #[test]
