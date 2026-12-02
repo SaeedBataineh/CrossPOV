@@ -196,6 +196,8 @@ pub enum Moment {
     /// You and the streamer killed each other within seconds (one clip).
     Trade,
     Round,
+    /// A teammate's POV of your clutch round.
+    Clutch,
 }
 
 impl Moment {
@@ -205,6 +207,7 @@ impl Moment {
             Moment::YouKilled => "You killed them",
             Moment::Trade => "Traded kills",
             Moment::Round => "Round you both played",
+            Moment::Clutch => "Your clutch",
         }
     }
     fn slug(self) -> &'static str {
@@ -213,6 +216,7 @@ impl Moment {
             Moment::YouKilled => "you-killed",
             Moment::Trade => "trade",
             Moment::Round => "round",
+            Moment::Clutch => "clutch",
         }
     }
 }
@@ -224,6 +228,8 @@ pub struct Window {
     pub end: f64,
     pub round: u32,
     pub moment: Moment,
+    /// Clutches: "1v3", for the clip's name.
+    pub clutch: Option<String>,
 }
 
 impl Window {
@@ -231,6 +237,32 @@ impl Window {
     pub fn key(&self) -> String {
         format!("{}-{}-{}", self.round, self.moment.slug(), (self.start * 10.0).round() as i64)
     }
+
+    /// What the clip shows: "They killed you", "Your 1v3 clutch".
+    pub fn label(&self) -> String {
+        match &self.clutch {
+            Some(c) => format!("Your {c} clutch"),
+            None => self.moment.label().into(),
+        }
+    }
+}
+
+/// Everything to clip from `them`'s VOD: your fights with them, and if
+/// they're a teammate, your clutches (per the user's settings).
+pub fn windows(m: &MatchSummary, me: &str, them: &str, s: &Settings) -> Vec<Window> {
+    let mut out = fight_windows(m, me, them, s);
+    if s.clip_team_clutches && crate::clutch::teammates(m, me, them) {
+        out.extend(clutch_windows(m, me, s));
+    }
+    out
+}
+
+/// Your clutches, in seconds from the match start.
+pub fn clutch_windows(m: &MatchSummary, me: &str, s: &Settings) -> Vec<Window> {
+    crate::clutch::clutches(m, me, s.clutch_won_only)
+        .into_iter()
+        .map(|c| Window { start: c.start_ms as f64 / 1000.0, end: c.end_ms as f64 / 1000.0, round: c.round, moment: Moment::Clutch, clutch: Some(c.label()) })
+        .collect()
 }
 
 /// The moments between `me` and `them` worth clipping, per the user's settings.
@@ -254,7 +286,7 @@ pub fn fight_windows(m: &MatchSummary, me: &str, them: &str, s: &Settings) -> Ve
             let next = m.rounds.iter().find(|x| x.index == r + 1).and_then(|x| x.start_ms);
             let last_kill = m.kills.iter().filter(|k| k.round == r).map(|k| k.at_ms).max();
             if let (Some(a), Some(b)) = (start, next.or(last_kill.map(|t| t + 5_000))) {
-                out.push(Window { start: a as f64 / 1000.0, end: b as f64 / 1000.0, round: r, moment: Moment::Round });
+                out.push(Window { start: a as f64 / 1000.0, end: b as f64 / 1000.0, round: r, moment: Moment::Round, clutch: None });
             }
         }
         return out;
@@ -280,7 +312,7 @@ pub fn fight_windows(m: &MatchSummary, me: &str, them: &str, s: &Settings) -> Ve
                     prev.moment = Moment::Trade;
                 }
             }
-            _ => out.push(Window { start: (t - before).max(0.0), end: t + after, round: k.round, moment }),
+            _ => out.push(Window { start: (t - before).max(0.0), end: t + after, round: k.round, moment, clutch: None }),
         }
         last_kill_at = Some(t);
     }
@@ -675,9 +707,9 @@ pub fn drop_unreported(state: &mut MatchStreamers, hits: &[StreamerHit], linked:
 /// Merges a fresh server answer into what we already know for a match.
 pub fn merge_hits(state: &mut MatchStreamers, hits: Vec<StreamerHit>, m: &MatchSummary, me: Option<&str>, s: &Settings) {
     for hit in hits {
-        let fights = me.map(|me| fight_windows(m, me, &hit.puuid, s).len() as u32).unwrap_or(0);
-        // Nothing between you two to clip (a teammate, or an enemy you never
-        // fought): settle now instead of lining up their VOD for nothing.
+        let fights = me.map(|me| windows(m, me, &hit.puuid, s).len() as u32).unwrap_or(0);
+        // Nothing between you two to clip (a teammate with no clutch of yours,
+        // or an enemy you never fought): settle now instead of lining up their VOD for nothing.
         let nothing = me.is_some() && fights == 0;
         let shift = if nothing { None } else { hit.verify.clone() };
         if let Some(p) = state.players.iter_mut().find(|p| p.puuid == hit.puuid) {
@@ -1023,7 +1055,7 @@ impl StreamerWorker {
         // Count fights again: an older answer may have come in before your Riot ID matched.
         if let Some(me) = me.as_deref() {
             for p in state.players.iter_mut().filter(|p| p.status == StreamerStatus::Working) {
-                p.fights = fight_windows(m, me, &p.puuid, &s).len() as u32;
+                p.fights = windows(m, me, &p.puuid, &s).len() as u32;
             }
         }
         settle_stuck(&mut state, me.is_some());
@@ -1081,7 +1113,7 @@ impl StreamerWorker {
         let out_dir = root.join(STREAMER_CLIPS);
         let p = lock().players[i].clone();
         let Some(vod) = p.vod.clone() else { return };
-        let windows = fight_windows(m, me, &p.puuid, s);
+        let windows = windows(m, me, &p.puuid, s);
         if windows.is_empty() {
             lock().players[i].status = StreamerStatus::NoFights;
             return;
@@ -1120,7 +1152,7 @@ impl StreamerWorker {
             }
             let _ = fs::create_dir_all(&out_dir);
             let short = file_safe(&m.id, 8);
-            let stem = out_dir.join(format!("{}_R{}_{}_{}", file_safe(&p.channel.login, 40), w.round + 1, w.moment.slug(), short));
+            let stem = out_dir.join(format!("{}_R{}_{}_{}", file_safe(&p.channel.login, 40), w.round + 1, w.clutch.as_deref().unwrap_or(w.moment.slug()), short));
             let clip_path = stem.with_extension("mp4");
             let playlist = fast_playlist.get_or_insert_with(|| fastvod::playlist_url(ytdlp, &vod.url, ytdlp_format(s.download_quality)));
             let slow = || download(ytdlp, ff, ytdlp_args(&vod.url, from, to, s.download_quality, ff, &stem));
@@ -1153,7 +1185,7 @@ impl StreamerWorker {
                         duration_sec: Some(to - from),
                         streamer: Some(p.channel.display_name.clone()),
                         round: Some(w.round + 1),
-                        moment: Some(w.moment.label().into()),
+                        moment: Some(w.label()),
                         map: Some(m.map.clone()),
                         match_id: Some(m.id.clone()),
                         match_start_sec: Some(w.start),
@@ -1416,7 +1448,7 @@ mod tests {
 
     #[test]
     fn estimates_the_time_left() {
-        let w = |start: f64, round: u32| Window { start, end: start + 120.0, round, moment: Moment::YouKilled };
+        let w = |start: f64, round: u32| Window { start, end: start + 120.0, round, moment: Moment::YouKilled, clutch: None };
         let windows = vec![w(100.0, 1), w(400.0, 3), w(900.0, 7)];
         // VOD covers everything: 3 clips at 15 s each.
         assert_eq!(eta(&windows, &[], 80.0, 99_999.0, 15.0), Some(45));
@@ -1655,5 +1687,23 @@ mod tests {
         drop_unreported(&mut state, &[], &["b".into()]);
         let left: Vec<&str> = state.players.iter().map(|p| p.channel.login.as_str()).collect();
         assert_eq!(left, ["manual", "linked", "clipped", "started"]);
+    }
+
+    #[test]
+    fn teammates_get_your_clutches_and_enemies_dont() {
+        let p = |id: &str, team: &str| MatchPlayer { puuid: id.into(), name: id.into(), team: team.into(), ..Default::default() };
+        let mut m = sample();
+        m.players = vec![p("me", "Blue"), p("mate", "Blue"), p("e1", "Red"), p("e2", "Red")];
+        m.rounds[0].winner = Some("Blue".into());
+        m.kills = vec![kill(0, 20_000, "e1", "mate"), kill(0, 30_000, "me", "e1"), kill(0, 31_000, "me", "e2")];
+        let s = Settings::default();
+        let w = windows(&m, "me", "mate", &s);
+        assert_eq!(w.len(), 1);
+        assert_eq!((w[0].start, w[0].end, w[0].moment, w[0].label()), (15.0, 37.0, Moment::Clutch, "Your 1v2 clutch".to_string()));
+        assert!(windows(&m, "me", "e1", &Settings { clip_killed_you: false, clip_you_killed: false, ..s.clone() }).is_empty(), "an enemy: only fights");
+        assert!(windows(&m, "me", "mate", &Settings { clip_team_clutches: false, ..s.clone() }).is_empty());
+        m.rounds[0].winner = Some("Red".into());
+        assert!(windows(&m, "me", "mate", &s).is_empty(), "lost: won-only by default");
+        assert_eq!(windows(&m, "me", "mate", &Settings { clutch_won_only: false, ..s }).len(), 1);
     }
 }

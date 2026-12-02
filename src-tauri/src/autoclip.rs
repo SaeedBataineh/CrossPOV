@@ -53,7 +53,7 @@ pub fn session_dir(work: &Path) -> PathBuf {
 /// it only stops when the drive is nearly full).
 pub fn wanted_session(work: &Path, settings: &Settings, game: Option<&Game>, recording: bool) -> Option<PathBuf> {
     let valorant = game.is_some_and(|g| g.exe.eq_ignore_ascii_case(VALORANT_EXE));
-    if !(settings.auto_clip && !settings.auto_clip_kills.is_empty() && valorant) {
+    if !(settings.auto_clip && (!settings.auto_clip_kills.is_empty() || settings.auto_clip_clutches) && valorant) {
         return None;
     }
     let need = if recording { LAST_BYTES } else { needed_bytes(ffmpeg::bitrate_kbps(settings)) };
@@ -115,6 +115,28 @@ pub struct Piece {
     pub end_ms: u64,
 }
 
+/// One multikill or clutch to clip (wall-clock ms), and its round (1 = first).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Moment {
+    pub round: u32,
+    pub kills: u32,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// A clutch round: "1v3".
+    pub clutch: Option<String>,
+}
+
+impl Moment {
+    /// For the file name and log: "3K", "1v3", "1v4_ACE".
+    pub fn label(&self) -> String {
+        match (&self.clutch, self.kills) {
+            (Some(c), k) if k >= 2 => format!("{c}_{}", kills_label(k)),
+            (Some(c), _) => c.clone(),
+            (None, k) => kills_label(k),
+        }
+    }
+}
+
 fn ms(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -144,15 +166,6 @@ pub fn pieces(dir: &Path) -> Vec<Piece> {
         .collect()
 }
 
-/// One multikill to clip (wall-clock ms), and its round (1 = first).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Moment {
-    pub round: u32,
-    pub kills: u32,
-    pub start_ms: u64,
-    pub end_ms: u64,
-}
-
 /// The match's start, ms since 1970.
 pub(crate) fn started_ms(m: &MatchSummary) -> Option<u64> {
     let t = time::OffsetDateTime::parse(&m.started_at, &time::format_description::well_known::Rfc3339).ok()?;
@@ -178,9 +191,30 @@ pub fn multikills(m: &MatchSummary, me: &str, wanted: &[u32], start: u64) -> Vec
         .filter(|(_, times)| wanted.contains(&(times.len().min(5) as u32)))
         .map(|(round, times)| {
             let (first, last) = (times.iter().min().copied().unwrap_or(0), times.iter().max().copied().unwrap_or(0));
-            Moment { round: round + 1, kills: times.len().min(5) as u32, start_ms: (start + first).saturating_sub(BEFORE_MS), end_ms: start + last + AFTER_MS }
+            Moment { round: round + 1, kills: times.len().min(5) as u32, start_ms: (start + first).saturating_sub(BEFORE_MS), end_ms: start + last + AFTER_MS, clutch: None }
         })
         .collect()
+}
+
+/// What to auto-clip, per the settings: your multikills and your clutches
+/// (a round that's both is one clip, covering both).
+pub fn moments(m: &MatchSummary, me: &str, settings: &Settings, start: u64) -> Vec<Moment> {
+    let mut out = multikills(m, me, &settings.auto_clip_kills, start);
+    if settings.auto_clip_clutches {
+        for c in crate::clutch::clutches(m, me, settings.clutch_won_only) {
+            let (from, to) = (start + c.start_ms, start + c.end_ms);
+            match out.iter_mut().find(|x| x.round == c.round + 1) {
+                Some(x) => {
+                    x.start_ms = x.start_ms.min(from);
+                    x.end_ms = x.end_ms.max(to);
+                    x.clutch = Some(c.label());
+                }
+                None => out.push(Moment { round: c.round + 1, kills: c.kills.min(5), start_ms: from, end_ms: to, clutch: Some(c.label()) }),
+            }
+        }
+        out.sort_by_key(|x| x.round);
+    }
+    out
 }
 
 /// The round (1 = first) being played at wall-clock `at`.
@@ -245,17 +279,17 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
     let dir = session_dir(work);
     let all = pieces(&dir);
     if settings.auto_clip && !all.is_empty() {
-        for moment in multikills(m, &me_id, &settings.auto_clip_kills, zero) {
+        for moment in moments(m, &me_id, settings, zero) {
             let done = existing.iter().any(|c| c.match_id.as_deref() == Some(m.id.as_str()) && c.round == Some(moment.round) && c.kills.is_some());
             if done {
                 continue;
             }
             match clip_moment(m, &moment, &agent, &all, settings, clip_root, ffmpeg) {
                 Ok(clip) => {
-                    crate::trail(&format!("auto-clip: Round {} {} on {}", moment.round, kills_label(moment.kills), m.map));
+                    crate::trail(&format!("auto-clip: Round {} {} on {}", moment.round, moment.label(), m.map));
                     made.push(clip);
                 }
-                Err(e) => crate::trail(&format!("auto-clip: Round {} {}: {e}", moment.round, kills_label(moment.kills))),
+                Err(e) => crate::trail(&format!("auto-clip: Round {} {}: {e}", moment.round, moment.label())),
             }
         }
     }
@@ -300,7 +334,7 @@ fn clip_moment(m: &MatchSummary, moment: &Moment, agent: &str, pieces: &[Piece],
         .and_then(|t| t.format(time::macros::format_description!("[year]-[month]-[day]_[hour]-[minute]-[second]")).ok())
         .unwrap_or_default();
     let ext = if settings.format == Container::Mkv { "mkv" } else { "mp4" };
-    let out = dir.join(format!("Clip_{when}_R{}_{}.{ext}", moment.round, kills_label(moment.kills)));
+    let out = dir.join(format!("Clip_{when}_R{}_{}.{ext}", moment.round, moment.label()));
     let list_file = dir.join(format!(".autoclip-{}.txt", std::process::id()));
     fs::write(&list_file, list).map_err(|e| e.to_string())?;
     let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"].iter().map(|s| s.to_string()).collect();
@@ -334,6 +368,7 @@ fn clip_moment(m: &MatchSummary, moment: &Moment, agent: &str, pieces: &[Piece],
         match_id: Some(m.id.clone()),
         game: Some("VALORANT".into()),
         agent: Some(agent.to_string()),
+        moment: moment.clutch.as_ref().map(|c| format!("{c} clutch")),
         kills: Some(moment.kills),
         ..ClipMeta::default()
     };
@@ -421,12 +456,38 @@ mod tests {
         let m = game();
         let start = guess_zero(&m).unwrap();
         let three = multikills(&m, "me", &[3, 4, 5], start);
-        assert_eq!(three, vec![Moment { round: 2, kills: 3, start_ms: start + 120_000 - BEFORE_MS, end_ms: start + 130_000 + AFTER_MS }]);
+        assert_eq!(three, vec![Moment { round: 2, kills: 3, start_ms: start + 120_000 - BEFORE_MS, end_ms: start + 130_000 + AFTER_MS, clutch: None }]);
         let twos: Vec<u32> = multikills(&m, "me", &[2], start).iter().map(|k| k.round).collect();
         assert_eq!(twos, vec![1], "round 1's 2K only");
         assert!(multikills(&m, "me", &[], start).is_empty());
         assert_eq!(kills_label(5), "ACE");
         assert_eq!(kills_label(3), "3K");
+    }
+
+    #[test]
+    fn a_clutch_round_is_one_clip_with_its_multikill() {
+        let p = |id: &str, team: &str| MatchPlayer { puuid: id.into(), team: team.into(), ..Default::default() };
+        let k = |round: u32, at_ms: u64, killer: &str, victim: &str| MatchKill { round, at_ms, in_round_ms: 0, killer: killer.into(), victim: victim.into(), weapon: None };
+        let mut m = game();
+        m.players = vec![p("me", "Blue"), p("a1", "Blue"), p("e1", "Red"), p("e2", "Red"), p("e3", "Red")];
+        m.rounds.iter_mut().for_each(|r| r.winner = Some("Blue".into()));
+        // Round 2: a1 falls (1v3), then your 3K. Round 3: a1 falls (1v3), one kill, round won.
+        m.kills = vec![
+            k(1, 110_000, "e1", "a1"),
+            k(1, 120_000, "me", "e1"),
+            k(1, 121_000, "me", "e2"),
+            k(1, 130_000, "me", "e3"),
+            k(2, 205_000, "e1", "a1"),
+            k(2, 210_000, "me", "e1"),
+        ];
+        let zero = 1_000_000;
+        let s = Settings::default();
+        let got = moments(&m, "me", &s, zero);
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].round, got[0].label(), got[0].start_ms, got[0].end_ms), (2, "1v3_3K".to_string(), zero + 105_000, zero + 136_000));
+        assert_eq!((got[1].round, got[1].label(), got[1].kills), (3, "1v3".to_string(), 1));
+        let off = Settings { auto_clip_clutches: false, ..Settings::default() };
+        assert_eq!(moments(&m, "me", &off, zero).iter().map(|x| x.label()).collect::<Vec<_>>(), ["3K"]);
     }
 
     #[test]

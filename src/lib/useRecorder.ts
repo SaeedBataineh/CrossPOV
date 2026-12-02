@@ -79,7 +79,7 @@ export function useRecorder(onOpenClip?: (c: ClipInfo) => void) {
     onClipSaved((c) => {
       setClips((prev) => [c, ...prev.filter((p) => p.path !== c.path)]);
       show({
-        text: c.kills ? `Auto-clip saved · ${killsLabel(c.kills)}${c.map ? ` on ${c.map}` : ""}` : "Clip saved",
+        text: c.kills != null ? `Auto-clip saved · ${c.moment ?? killsLabel(c.kills)}${c.map ? ` on ${c.map}` : ""}` : "Clip saved",
         tone: "good",
         ms: 6000,
         actions: [

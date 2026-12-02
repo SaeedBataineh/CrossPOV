@@ -153,6 +153,11 @@ pub struct Settings {
     /// is in, for these kill counts in a round (2 to 5; 5 is an ace).
     pub auto_clip: bool,
     pub auto_clip_kills: Vec<u32>,
+    /// VALORANT: also auto-clip your clutches (last alive vs 2+, or one of
+    /// two alive vs 4 or 5).
+    pub auto_clip_clutches: bool,
+    /// Clutches (yours and teammates' POVs): only rounds your team won.
+    pub clutch_won_only: bool,
     // Audio
     pub audio_mode: AudioMode,
     pub game_audio: bool,
@@ -169,6 +174,8 @@ pub struct Settings {
     pub clip_killed_you: bool,
     pub clip_you_killed: bool,
     pub clip_whole_round: bool,
+    /// Teammates streaming on Twitch: their POV of your clutches.
+    pub clip_team_clutches: bool,
     pub seconds_before: u32,
     pub seconds_after: u32,
     pub download_quality: DownloadQuality,
@@ -221,6 +228,7 @@ impl Default for Settings {
             clip_killed_you: true,
             clip_you_killed: true,
             clip_whole_round: false,
+            clip_team_clutches: true,
             seconds_before: 60,
             seconds_after: 60,
             download_quality: DownloadQuality::Source,
@@ -232,6 +240,8 @@ impl Default for Settings {
             clip_folder: String::new(),
             auto_clip: true,
             auto_clip_kills: vec![3, 4, 5],
+            auto_clip_clutches: true,
+            clutch_won_only: true,
             storage_limit_gb: 50,
             prune_oldest: true,
             start_with_windows: true,
