@@ -526,7 +526,9 @@ impl StreamerStore {
 }
 
 /// A channel the user linked to a player by hand ("Missed a streamer?").
-/// Kept only on this PC: the server never stores it, and it is never shared.
+/// This is the app's own copy. Once the scanner sees this match in the channel's VOD,
+/// the server saves the link too (source "submitted") and uses it for everyone.
+/// Forgetting it here only stops this app from using it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Link {

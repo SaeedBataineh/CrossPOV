@@ -8,7 +8,7 @@ import type { Settings } from "../lib/settings";
 import { matchTimeAgo, type useMatches } from "../lib/useMatches";
 import type { useRecorder } from "../lib/useRecorder";
 
-/** Channels the user linked to players by hand. Stored on this PC only. */
+/** Channels the user linked to players by hand. Once a VOD confirms one, CrossPOV's server keeps it for everyone. */
 function LinkedChannels({ notify }: { notify: (text: string, tone: "good" | "bad" | "info") => void }) {
   const [links, setLinks] = useState<LinkedChannel[] | null>(null);
   useEffect(() => {
@@ -24,8 +24,8 @@ function LinkedChannels({ notify }: { notify: (text: string, tone: "good" | "bad
   }
   if (!links?.length) return null;
   return (
-    <section className="stack" style={{ gap: 12 }} aria-label="Channels you linked">
-      <h2 className="section-title">Channels you linked <span>kept on this PC only</span></h2>
+    <section className="stack" style={{ gap: 12 }} aria-label="Channels you added">
+      <h2 className="section-title">Channels you added <span>saved on CrossPOV's servers once their VOD checks out</span></h2>
       <div className="list boxed">
         {links.map((l) => (
           <div key={l.puuid} className="list-row link-row" title={`Open ${l.login} on Twitch`}>
@@ -34,7 +34,7 @@ function LinkedChannels({ notify }: { notify: (text: string, tone: "good" | "bad
               <a className="stretch" href={`https://www.twitch.tv/${l.login}`} target="_blank" rel="noreferrer"><b>{l.login}</b><ArrowUpRight size={13} weight="bold" className="out" aria-hidden /></a>
               <span className="muted small">{l.label}{l.seen ? ` · found again ${l.seen}×` : ""}</span>
             </span>
-            <button type="button" className="btn quiet" onClick={() => void remove(l)}>Forget</button>
+            <button type="button" className="btn quiet" title="Stop this app using it. To remove it from CrossPOV's servers, contact us." onClick={() => void remove(l)}>Forget</button>
           </div>
         ))}
       </div>

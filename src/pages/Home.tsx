@@ -94,7 +94,7 @@ function AddChannel({ match, riotId, onAdded }: { match: MatchSummary; riotId: s
       <b>Add a streamer we missed</b>
       <span className="muted small">
         Clips follow the player you pick, so choose the right one. CrossPOV first checks the scoreboard in their VOD shows this game, so
-        a wrong channel or player gets no clips. The link is kept on this PC only.
+        a wrong channel or player gets no clips. Once it checks out, the link is saved on CrossPOV's servers so everyone who plays them gets clips.
       </span>
       <div className="row-wrap" style={{ gap: 8 }}>
         <Select label="Player" placeholder="Which player?" value={puuid} onChange={setPuuid} options={others.map((p) => ({ value: p.puuid, label: `${p.name}#${p.tag} · ${me ? (p.team === me.team ? "teammate" : "enemy") : "player"} · ${p.agent}` }))} />

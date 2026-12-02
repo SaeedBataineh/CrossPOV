@@ -454,7 +454,7 @@ export async function retryUpdate(): Promise<void> {
 
 export const onUpdateStatus = (cb: (s: UpdateStatus) => void) => listen("update-status", cb);
 
-// ---------- Channels you linked (kept on this PC only) ----------
+// ---------- Channels you added (the server saves VOD-confirmed ones for everyone) ----------
 
 export interface LinkedChannel {
   puuid: string;
