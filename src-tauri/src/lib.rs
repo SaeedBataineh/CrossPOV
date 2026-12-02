@@ -572,11 +572,14 @@ fn run_ffmpeg(ff: &std::path::Path, args: &[String]) -> Result<(), String> {
 
 /// The clip, where it lives (and so its kind), and FFmpeg: what every edit needs.
 fn edit_inputs(app: &AppHandle, state: &AppState, path: &str) -> Result<(PathBuf, PathBuf, clips::ClipInfo, PathBuf, ffmpeg::VideoEncoder), String> {
-    let root = clip_folder(app, &state.get());
+    let settings = state.get();
+    let root = clip_folder(app, &settings);
     let clip = clips::validate(&root, path)?;
     let kind = if clip.parent().and_then(|p| p.file_name()).is_some_and(|n| n == clips::STREAMER_CLIPS) { clips::ClipKind::Theirs } else { clips::ClipKind::Mine };
     let info = clips::info(&root, &clip, kind).ok_or("Clip not found")?;
-    let (ff, enc) = state.recorder.ffmpeg_tools().ok_or("FFmpeg isn't ready yet. Try again in a moment.")?;
+    let (ff, detected) = state.recorder.ffmpeg_tools().ok_or("FFmpeg isn't ready yet. Try again in a moment.")?;
+    // Same choice as recording, so a forced CPU/encoder also applies to trims, exports and proxies.
+    let enc = ffmpeg::resolve_encoder(settings.encoder, detected);
     Ok((root, clip, info, ff, enc))
 }
 
