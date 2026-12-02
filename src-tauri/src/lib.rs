@@ -621,7 +621,12 @@ async fn trim_clip(app: AppHandle, state: State<'_, AppState>, path: String, sta
                 .output()
                 .is_ok_and(|o| String::from_utf8_lossy(&o.stderr).lines().any(|l| l.contains("Video: hevc")))
         };
-        run_ffmpeg(&ff, &edit::trim_args(&clip, &out, start, end, exact, enc, hevc)).map_err(|e| format!("Couldn't cut the clip: {e}"))?;
+        // Graphics-card decoding first (several times faster on 120 fps H.265);
+        // the CPU if the card can't.
+        let args = |hw| edit::trim_args(&clip, &out, start, end, exact, enc, hevc, hw);
+        run_ffmpeg(&ff, &args(true))
+            .or_else(|e| if exact { run_ffmpeg(&ff, &args(false)) } else { Err(e) })
+            .map_err(|e| format!("Couldn't cut the clip: {e}"))?;
         // Your clips are matched to games and fights by when they were saved:
         // date the cut as if it had been saved at its own end.
         if info.kind == clips::ClipKind::Mine {
@@ -670,13 +675,15 @@ async fn copy_for_discord(app: AppHandle, state: State<'_, AppState>, path: Stri
     check_range(start, end, &info)?;
     let end = end.min(info.duration_sec.unwrap_or(end));
     tauri::async_runtime::spawn_blocking(move || {
-        let args_for = |out: &std::path::Path| edit::discord_args(&clip, out, start, end, enc);
+        let args_for = |out: &std::path::Path, hw| edit::discord_args(&clip, out, start, end, enc, hw);
         let dir = root.join("For Discord");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let stem = clip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let out = dir.join(format!("{stem}_discord.mp4"));
-        let args = args_for(&out).ok_or_else(|| format!("That's too long for Discord's 10 MB limit. Trim it to under {} seconds first.", edit::discord_max_seconds()))?;
-        run_ffmpeg(&ff, &args).map_err(|e| format!("Couldn't make the Discord copy: {e}"))?;
+        let args = args_for(&out, true).ok_or_else(|| format!("That's too long for Discord's 10 MB limit. Trim it to under {} seconds first.", edit::discord_max_seconds()))?;
+        run_ffmpeg(&ff, &args)
+            .or_else(|_| run_ffmpeg(&ff, &args_for(&out, false).unwrap_or_default()))
+            .map_err(|e| format!("Couldn't make the Discord copy: {e}"))?;
         let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
         edit::copy_file_to_clipboard(&out)?;
         Ok(size)
