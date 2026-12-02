@@ -99,6 +99,91 @@ pub const KNOWN_GAMES: &[(&str, &str)] = &[
     ("Chivalry2-Win64-Shipping.exe", "Chivalry 2"),
     ("Mordhau-Win64-Shipping.exe", "Mordhau"),
     ("SonsOfTheForest.exe", "Sons of the Forest"),
+    ("FPSAimTrainer-Win64-Shipping.exe", "KovaaK's"),
+    ("FPSAimTrainer.exe", "KovaaK's"),
+    ("AimLab_tb.exe", "Aim Lab"),
+    ("Marvel-Win64-Shipping.exe", "Marvel Rivals"),
+    ("PioneerGame.exe", "ARC Raiders"),
+    ("bf6.exe", "Battlefield 6"),
+    ("BFV.exe", "Battlefield V"),
+    ("bf4.exe", "Battlefield 4"),
+    ("csgo.exe", "Counter-Strike: Global Offensive"),
+    ("tf_win64.exe", "Team Fortress 2"),
+    ("left4dead2.exe", "Left 4 Dead 2"),
+    ("gmod.exe", "Garry's Mod"),
+    ("Titanfall2.exe", "Titanfall 2"),
+    ("MCC-Win64-Shipping.exe", "Halo: The Master Chief Collection"),
+    ("InsurgencyClient-Win64-Shipping.exe", "Insurgency: Sandstorm"),
+    ("BattleBit.exe", "BattleBit Remastered"),
+    ("DeltaForceClient-Win64-Shipping.exe", "Delta Force"),
+    ("Paladins.exe", "Paladins"),
+    ("NarakaBladepoint.exe", "Naraka: Bladepoint"),
+    ("aces.exe", "War Thunder"),
+    ("WorldOfTanks.exe", "World of Tanks"),
+    ("FSD-Win64-Shipping.exe", "Deep Rock Galactic"),
+    ("payday2_win32_release.exe", "Payday 2"),
+    ("Unturned.exe", "Unturned"),
+    ("SC2_x64.exe", "StarCraft II"),
+    ("AoE2DE_s.exe", "Age of Empires II: DE"),
+    ("RelicCardinal.exe", "Age of Empires IV"),
+    ("CivilizationVI.exe", "Civilization VI"),
+    ("CivilizationVII.exe", "Civilization VII"),
+    ("stellaris.exe", "Stellaris"),
+    ("hoi4.exe", "Hearts of Iron IV"),
+    ("ffxiv_dx11.exe", "Final Fantasy XIV"),
+    ("LOSTARK.exe", "Lost Ark"),
+    ("BlackDesert64.exe", "Black Desert"),
+    ("MapleStory.exe", "MapleStory"),
+    ("Last Epoch.exe", "Last Epoch"),
+    ("nightreign.exe", "Elden Ring Nightreign"),
+    ("DarkSoulsRemastered.exe", "Dark Souls Remastered"),
+    ("armoredcore6.exe", "Armored Core VI"),
+    ("b1-Win64-Shipping.exe", "Black Myth: Wukong"),
+    ("LOP-Win64-Shipping.exe", "Lies of P"),
+    ("GoW.exe", "God of War"),
+    ("GoWR.exe", "God of War Ragnarök"),
+    ("GhostOfTsushima.exe", "Ghost of Tsushima"),
+    ("re4.exe", "Resident Evil 4"),
+    ("DyingLightGame_x64_rwdi.exe", "Dying Light 2"),
+    ("Fallout4.exe", "Fallout 4"),
+    ("Fallout76.exe", "Fallout 76"),
+    ("SkyrimSE.exe", "Skyrim Special Edition"),
+    ("Bannerlord.exe", "Mount & Blade II: Bannerlord"),
+    ("NMS.exe", "No Man's Sky"),
+    ("TS4_x64.exe", "The Sims 4"),
+    ("factorio.exe", "Factorio"),
+    ("Cities2.exe", "Cities: Skylines II"),
+    ("eurotrucks2.exe", "Euro Truck Simulator 2"),
+    ("ProjectZomboid64.exe", "Project Zomboid"),
+    ("7DaysToDie.exe", "7 Days to Die"),
+    ("enshrouded.exe", "Enshrouded"),
+    ("dontstarve_steam_x64.exe", "Don't Starve Together"),
+    ("Raft.exe", "Raft"),
+    ("Subnautica.exe", "Subnautica"),
+    ("TheForest.exe", "The Forest"),
+    ("Content Warning.exe", "Content Warning"),
+    ("REPO.exe", "R.E.P.O."),
+    ("PEAK.exe", "PEAK"),
+    ("Schedule I.exe", "Schedule I"),
+    ("ItTakesTwo.exe", "It Takes Two"),
+    ("SplitFiction.exe", "Split Fiction"),
+    ("Balatro.exe", "Balatro"),
+    ("Hollow Knight.exe", "Hollow Knight"),
+    ("Celeste.exe", "Celeste"),
+    ("Cuphead.exe", "Cuphead"),
+    ("Hades.exe", "Hades"),
+    ("GeometryDash.exe", "Geometry Dash"),
+    ("Stumble Guys.exe", "Stumble Guys"),
+    ("MK12.exe", "Mortal Kombat 1"),
+    ("GGST-Win64-Shipping.exe", "Guilty Gear -Strive-"),
+    ("FC25.exe", "EA Sports FC 25"),
+    ("FC26.exe", "EA Sports FC 26"),
+    ("NBA2K25.exe", "NBA 2K25"),
+    ("AC2-Win64-Shipping.exe", "Assetto Corsa Competizione"),
+    ("iRacingSim64DX11.exe", "iRacing"),
+    ("Trackmania.exe", "Trackmania"),
+    ("Beat Saber.exe", "Beat Saber"),
+    ("Clone Hero.exe", "Clone Hero"),
 ];
 
 /// Apps that go fullscreen but aren't games: browsers, video players,
@@ -126,7 +211,20 @@ pub const BROWSERS: &[(&str, &str)] = &[
     ("brave.exe", "Brave"),
     ("vivaldi.exe", "Vivaldi"),
     ("arc.exe", "Arc"),
+    ("thorium.exe", "Thorium"),
+    ("chromium.exe", "Chromium"),
+    ("librewolf.exe", "LibreWolf"),
+    ("waterfox.exe", "Waterfox"),
+    ("floorp.exe", "Floorp"),
+    ("zen.exe", "Zen"),
+    ("whale.exe", "Whale"),
+    ("iexplore.exe", "Internet Explorer"),
 ];
+
+/// Never a game: on the not-a-game list, or a browser.
+fn not_a_game(exe: &str) -> bool {
+    NOT_GAMES.contains(&exe.to_lowercase().as_str()) || browser_name(exe).is_some()
+}
 
 fn browser_name(exe: &str) -> Option<&'static str> {
     BROWSERS.iter().find(|(e, _)| e.eq_ignore_ascii_case(exe)).map(|(_, n)| *n)
@@ -271,37 +369,16 @@ pub fn detect(s: &Settings) -> Option<Game> {
         };
         screen.map(|spot| (exe, name, found, spot))
     });
-    let found = if let Some((exe, name, found, spot)) = listed {
-        Some(Game {
-            exe,
-            name,
-            found,
-            output_idx: spot.output_idx,
-            hmonitor: spot.hmonitor,
-            screen_origin: spot.screen_origin,
-            screen_height: spot.screen_height,
-            hwnd: spot.hwnd,
-            window_size: spot.window_size,
-            screen_size: spot.screen_size,
-            refresh_hz: spot.refresh_hz,
-            pid: None,
-        })
-    } else if let Some(g) = current.as_ref().filter(|g| g.found == Found::Fullscreen && !ignored(s, &g.exe)) {
-        // 3, still open: keep it, even while you're tabbed out.
-        let alive = g.pid.is_some_and(|pid| procs::shared(|p| p.pid_running(pid)));
-        if alive { Some(g.clone()) } else { None }
-    } else {
-        None
-    };
-    let found = found.or_else(|| {
-        // 3, new: whatever is fullscreen in front, unless it's not a game.
+    // 3: an app running fullscreen in front (unless it's not a game). Only
+    // looked at when the front window isn't the fullscreen game already kept.
+    let kept = current.as_ref().filter(|g| g.found == Found::Fullscreen && !ignored(s, &g.exe) && !not_a_game(&g.exe));
+    let fullscreen_front = || -> Option<Game> {
         if !s.record_fullscreen {
             return None;
         }
         let front = window::fullscreen_front()?;
         let exe = procs::shared(|p| p.names(&[front.pid])).remove(&front.pid)?;
-        let lower = exe.to_lowercase();
-        if NOT_GAMES.contains(&lower.as_str()) || ignored(s, &exe) {
+        if not_a_game(&exe) || ignored(s, &exe) {
             return None;
         }
         Some(Game {
@@ -318,7 +395,32 @@ pub fn detect(s: &Settings) -> Option<Game> {
             refresh_hz: front.spot.refresh_hz,
             pid: Some(front.pid),
         })
-    });
+    };
+    let found = if let Some((exe, name, found, spot)) = listed {
+        Some(Game {
+            exe,
+            name,
+            found,
+            output_idx: spot.output_idx,
+            hmonitor: spot.hmonitor,
+            screen_origin: spot.screen_origin,
+            screen_height: spot.screen_height,
+            hwnd: spot.hwnd,
+            window_size: spot.window_size,
+            screen_size: spot.screen_size,
+            refresh_hz: spot.refresh_hz,
+            pid: None,
+        })
+    } else if let Some(g) = kept {
+        // Still open: keep it, even while you're tabbed out, unless another
+        // fullscreen game has come to the front (then that one is played now).
+        let alive = g.pid.is_some_and(|pid| procs::shared(|p| p.pid_running(pid)));
+        let in_front = g.pid.is_some() && window::front_pid() == g.pid;
+        let other = if in_front { None } else { fullscreen_front().filter(|f| f.pid != g.pid) };
+        other.or_else(|| alive.then(|| g.clone()))
+    } else {
+        fullscreen_front()
+    };
     // 4: no game at all: the web browser.
     let found = found.or_else(|| browser(s, current.as_ref()));
     // Note the game in the activity log when it changes (shows up in crash reports).
@@ -661,11 +763,14 @@ mod tests {
     #[test]
     fn browsers_are_not_games() {
         for (exe, _) in BROWSERS {
-            assert!(NOT_GAMES.contains(&exe.to_lowercase().as_str()), "{exe}: a fullscreen browser isn't a game");
+            assert!(not_a_game(exe), "{exe}: a fullscreen browser isn't a game");
             assert!(!KNOWN_GAMES.iter().any(|(g, _)| g.eq_ignore_ascii_case(exe)));
         }
         assert_eq!(browser_name("CHROME.EXE"), Some("Chrome"));
         assert_eq!(browser_name("cs2.exe"), None);
+        assert!(not_a_game("Thorium.exe"), "Thorium is a browser, not a fullscreen game");
+        assert!(!not_a_game("FPSAimTrainer-Win64-Shipping.exe"));
+        assert!(KNOWN_GAMES.iter().any(|(e, n)| e.eq_ignore_ascii_case("FPSAimTrainer-Win64-Shipping.exe") && *n == "KovaaK's"));
     }
 
     #[test]
