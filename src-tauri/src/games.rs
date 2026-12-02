@@ -7,7 +7,7 @@
 //! 3. any other app running fullscreen or borderless fullscreen in front.
 //!
 //! Only when none of those is open, the web browser is recorded instead
-//! (`record_browser`): the one in front, else the one recorded last while
+//! (always; a game always comes first): the one in front, else the one recorded last while
 //! it's still open, else any open browser window. A game starting takes over
 //! straight away.
 //!
@@ -320,7 +320,7 @@ pub fn detect(s: &Settings) -> Option<Game> {
         })
     });
     // 4: no game at all: the web browser.
-    let found = found.or_else(|| if s.record_browser { browser(s, current.as_ref()) } else { None });
+    let found = found.or_else(|| browser(s, current.as_ref()));
     // Note the game in the activity log when it changes (shows up in crash reports).
     let before = current.as_ref().map(|g| g.exe.to_lowercase());
     let now = found.as_ref().map(|g| g.exe.to_lowercase());
