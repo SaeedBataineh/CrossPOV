@@ -81,7 +81,7 @@ export function PlayerControls({
   box: RefObject<HTMLElement | null>;
   /** The video's address: for the keyframe index and the filmstrip. */
   src?: string;
-  /** A small copy where every frame is a keyframe, shown while dragging (see `scrubProxy`). */
+  /** A copy (up to 1080p) where every frame is a keyframe, shown while dragging (see `scrubProxy`). */
   proxySrc?: string | null;
   fallbackDuration: number;
   marks: number[];

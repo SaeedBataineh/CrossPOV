@@ -1,15 +1,15 @@
-//! Scrub proxies: a small copy of a clip (540p, 60 fps) where every frame is
+//! Scrub proxies: a copy of a clip (up to 1080p, 30 fps) where every frame is
 //! a keyframe, shown by the player while you drag the playhead.
 //!
 //! Why: clips are recorded with a keyframe every 2 s (up to 240 frames at
 //! 120 fps), and a seek to any frame makes the decoder start at the keyframe
 //! before it. Dragging through the real clip can't keep up; dragging through
-//! the proxy decodes one small frame per position, so the picture follows the
-//! pointer. The real clip lands on the exact frame when you let go.
+//! the proxy decodes one frame per position, so the picture follows the
+//! pointer, at full sharpness. The real clip lands on the exact frame when you let go.
 //!
 //! Made once per clip with the FFmpeg CrossPOV already has (decoded and
 //! encoded on the graphics card where it can, a few seconds for a minute of
-//! clip), kept in the app's cache, and the oldest ones are removed.
+//! clip), kept in the app's cache up to a size limit (oldest removed first).
 
 use std::{
     collections::hash_map::DefaultHasher,
@@ -21,11 +21,14 @@ use std::{
 
 use crate::ffmpeg::VideoEncoder;
 
-/// Proxies kept (about 35 MB per minute of clip each).
-const KEEP: usize = 12;
-/// Height and frame rate of a proxy: enough to recognise every moment.
-const HEIGHT: u32 = 540;
-const FPS: u32 = 60;
+/// Space the proxies may take (about 70 MB per minute of clip each).
+const KEEP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Height and frame rate of a proxy: as sharp as the clip (up to 1080p);
+/// 30 fps measured as smooth to drag as 60 at half the size.
+const HEIGHT: u32 = 1080;
+const FPS: u32 = 30;
+/// In every proxy's name: a new kind of proxy replaces the old ones.
+const VERSION: &str = "-v2.mp4";
 /// Clips longer than this (seconds) get no proxy: the player scrubs by keyframes.
 pub const MAX_SECONDS: f64 = 15.0 * 60.0;
 
@@ -40,7 +43,7 @@ pub fn proxy_path(dir: &Path, clip: &Path) -> Option<PathBuf> {
     clip.hash(&mut h);
     meta.len().hash(&mut h);
     meta.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis()).hash(&mut h);
-    Some(dir.join(format!("{:016x}-v1.mp4", h.finish())))
+    Some(dir.join(format!("{:016x}{VERSION}", h.finish())))
 }
 
 fn push(a: &mut Vec<String>, items: &[&str]) {
@@ -57,8 +60,8 @@ pub fn proxy_args(clip: &Path, out: &Path, enc: VideoEncoder) -> Vec<String> {
     match enc {
         VideoEncoder::Nvenc => push(&mut a, &["-preset", "p1", "-rc", "vbr", "-cq", "30", "-b:v", "0"]),
         VideoEncoder::Amf => push(&mut a, &["-quality", "speed", "-rc", "cqp", "-qp_i", "28", "-qp_p", "28"]),
-        VideoEncoder::Qsv if cfg!(windows) => push(&mut a, &["-hw_encoding", "1", "-b:v", "8M"]),
-        _ => push(&mut a, &["-b:v", "8M"]),
+        VideoEncoder::Qsv if cfg!(windows) => push(&mut a, &["-hw_encoding", "1", "-b:v", "16M"]),
+        _ => push(&mut a, &["-b:v", "16M"]),
     }
     // Every frame a keyframe, no B-frames: any seek decodes exactly one frame.
     push(&mut a, &["-g", "1", "-bf", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]);
@@ -84,7 +87,7 @@ pub fn make(ff: &Path, enc: VideoEncoder, clip: &Path, dir: &Path, run: fn(&Path
         return Err(format!("Couldn't make the scrub preview: {e}"));
     }
     std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
-    prune(dir, KEEP);
+    prune(dir, KEEP_BYTES);
     Ok(out)
 }
 
@@ -99,27 +102,34 @@ fn kept(out: &Path) -> Option<PathBuf> {
     Some(out.to_path_buf())
 }
 
-/// Removes all but the `keep` most recently used proxies (and leftover parts).
-fn prune(dir: &Path, keep: usize) {
+/// Removes the least recently used proxies once they take more than
+/// `budget` bytes (the newest always stays), older kinds of proxy, and
+/// leftover parts.
+fn prune(dir: &Path, budget: u64) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut done: Vec<(SystemTime, PathBuf)> = Vec::new();
+    let mut done: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
     for e in entries.flatten() {
         let p = e.path();
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if !name.ends_with(".mp4") {
             continue;
         }
-        let when = e.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
-        if name.ends_with(".part.mp4") {
-            // Left by a stopped app: parts are only made while MAKING is held (by us now).
+        // Parts left by a stopped app (parts are only made while MAKING is
+        // held, by us now), and proxies of an older kind.
+        if name.ends_with(".part.mp4") || !name.ends_with(VERSION) {
             let _ = std::fs::remove_file(&p);
             continue;
         }
-        done.push((when, p));
+        let Ok(meta) = e.metadata() else { continue };
+        done.push((meta.modified().unwrap_or(UNIX_EPOCH), meta.len(), p));
     }
     done.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_, p) in done.into_iter().skip(keep) {
-        let _ = std::fs::remove_file(p);
+    let mut used = 0u64;
+    for (i, (_, len, p)) in done.into_iter().enumerate() {
+        used += len;
+        if i > 0 && used > budget {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
@@ -133,10 +143,10 @@ mod tests {
         assert!(a.contains("-g 1 -bf 0"), "{a}");
         assert!(a.contains("-an") && a.contains("-map 0:v:0"), "{a}");
         assert!(a.contains("-c:v h264_nvenc"), "{a}");
-        assert!(a.contains("scale=-2:'min(540,ih)',fps=60"), "{a}");
+        assert!(a.contains("scale=-2:'min(1080,ih)',fps=30"), "{a}");
         assert!(a.ends_with("C:/cache/p.mp4"), "{a}");
         let mf = proxy_args(Path::new("a.mp4"), Path::new("p.mp4"), VideoEncoder::Cpu).join(" ");
-        assert!(mf.contains("-g 1") && mf.contains("-b:v 8M"), "{mf}");
+        assert!(mf.contains("-g 1") && mf.contains("-b:v 16M"), "{mf}");
     }
 
     #[test]
@@ -151,17 +161,24 @@ mod tests {
         std::fs::write(&clip, b"longer").unwrap();
         assert_ne!(first, proxy_path(&cache, &clip).unwrap());
 
+        // Five proxies of 10 bytes, oldest first; a budget of 25 keeps the
+        // newest two (the third would make 30). Old kinds and parts go.
         for i in 0..5 {
-            let p = cache.join(format!("{i}-v1.mp4"));
-            std::fs::write(&p, b"x").unwrap();
+            let p = cache.join(format!("{i}{VERSION}"));
+            std::fs::write(&p, b"0123456789").unwrap();
             let f = std::fs::File::options().write(true).open(&p).unwrap();
             f.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_000 + i)).unwrap();
         }
+        std::fs::write(cache.join("old-v1.mp4"), b"x").unwrap();
         std::fs::write(cache.join("left.part.mp4"), b"x").unwrap();
-        prune(&cache, 2);
+        prune(&cache, 25);
         let mut left: Vec<String> = std::fs::read_dir(&cache).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
-        assert_eq!(left, vec!["3-v1.mp4".to_string(), "4-v1.mp4".to_string()]);
+        assert_eq!(left, vec![format!("3{VERSION}"), format!("4{VERSION}")]);
+        // The newest stays even when it alone is over the budget.
+        prune(&cache, 5);
+        let left: Vec<String> = std::fs::read_dir(&cache).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, vec![format!("4{VERSION}")]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

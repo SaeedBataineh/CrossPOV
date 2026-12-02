@@ -731,7 +731,7 @@ fn play_clip_in_app(app: AppHandle, state: State<'_, AppState>, path: String) ->
     Ok(clip.to_string_lossy().into_owned())
 }
 
-/// A small copy of a clip where every frame is a keyframe, for smooth
+/// A copy of a clip (up to 1080p) where every frame is a keyframe, for smooth
 /// scrubbing in the player (see proxy.rs). Made once, a few seconds; returns
 /// a link the player can load it from.
 #[tauri::command]

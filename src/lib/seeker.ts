@@ -51,11 +51,11 @@ class Lane {
 /**
  * Seeks the player without stalling it.
  *
- * With a scrub proxy (a small copy of the clip where every frame is a
+ * With a scrub proxy (a copy of the clip, up to 1080p, where every frame is a
  * keyframe, see `scrub_proxy` in src-tauri), a drag shows the proxy over the
- * video: each of its seeks decodes one small frame, so it follows the pointer
+ * video: each of its seeks decodes a single frame, so it follows the pointer
  * frame by frame. The real video lands on the exact frame when you rest or
- * let go, and the proxy hides once it has.
+ * let go, and the proxy hides once it has (so pausing mid-drag is sharp too).
  *
  * Without one (still being made, or none), a drag jumps between keyframes of
  * the real video (one frame to decode, instant) and lands on the exact frame
@@ -179,18 +179,23 @@ export class Seeker {
     if (this.scrubbing && this.target != null) this.seek(this.target);
   }
 
+  /** The real video shows the frame the user asked for. */
+  private there() {
+    return this.target == null || Math.abs(this.v.currentTime - this.target) < 0.02;
+  }
+
   private mainIdle() {
-    if (this.settle || this.main.busy) return;
-    const there = this.target == null || Math.abs(this.v.currentTime - this.target) < 0.02;
-    if (!this.scrubbing && there) {
-      this.target = null;
-      // Hide the proxy once the real frame has been painted.
-      if (this.overlay?.classList.contains("on")) {
-        const hide = () => !this.scrubbing && this.hideProxy();
-        if ("requestVideoFrameCallback" in this.v) this.v.requestVideoFrameCallback(() => requestAnimationFrame(hide));
-        // A seek to where it already was paints nothing new.
-        setTimeout(hide, 120);
-      }
+    if (this.settle || this.main.busy || !this.there()) return;
+    // Arrived. After a drag the video's own time shows again; mid-drag (the
+    // pointer resting) the target stays, as the drag isn't over.
+    if (!this.scrubbing) this.target = null;
+    // Swap the proxy for the real frame once it's painted: at the end of a
+    // drag, and whenever the pointer rests mid-drag, unless it moved on.
+    if (this.overlay?.classList.contains("on")) {
+      const hide = () => !this.settle && !this.main.busy && this.there() && this.hideProxy();
+      if ("requestVideoFrameCallback" in this.v) this.v.requestVideoFrameCallback(() => requestAnimationFrame(hide));
+      // A seek to where it already was paints nothing new.
+      setTimeout(hide, 120);
     }
   }
 

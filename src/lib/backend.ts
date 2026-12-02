@@ -220,7 +220,7 @@ export async function clipVideoSrc(path: string): Promise<string | null> {
 }
 
 /**
- * A link to the clip's scrub proxy (a small copy where every frame is a
+ * A link to the clip's scrub proxy (a copy, up to 1080p, where every frame is a
  * keyframe, which the player shows while you drag), made on first use.
  * Null where there's none (website, MKV, or it couldn't be made).
  */
