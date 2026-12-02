@@ -181,6 +181,13 @@ pub fn fetch_latest(server: &str, region: &str, riot_id: &str) -> Result<MatchSu
     }
 }
 
+/// Deathmatch and Team Deathmatch ("hurm"): not checked for. They have no
+/// rounds to clutch or line up with streamers, so they are never saved or clipped.
+pub fn is_deathmatch(mode: &str) -> bool {
+    let m = mode.trim().to_lowercase();
+    m.contains("deathmatch") || m == "hurm"
+}
+
 /// Whether two Riot IDs are the same account as typed ("Name#TAG", any case, spaces around ignored).
 pub fn same_riot_id(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
@@ -358,8 +365,9 @@ impl MatchWatcher {
         all
     }
 
-    /// Asks the server now. Returns the latest match (new or already known).
-    pub fn check_now(&self) -> Result<MatchSummary, String> {
+    /// Asks the server now. Returns the latest match (new or already known),
+    /// or None when it's a deathmatch, which is skipped.
+    pub fn check_now(&self) -> Result<Option<MatchSummary>, String> {
         let s = self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let result = fetch_latest(&s.server_url, &s.region, &s.riot_id);
         let status = {
@@ -375,12 +383,15 @@ impl MatchWatcher {
         };
         (self.listener)(MatchEvent::Status(status));
         let mut m = result?;
+        if is_deathmatch(&m.mode) {
+            return Ok(None);
+        }
         if !self.store.has(&m.id) {
             self.store.measure_clock(&mut m);
             self.store.save(&m)?;
             (self.listener)(MatchEvent::Found(m.clone()));
         }
-        Ok(m)
+        Ok(Some(m))
     }
 
     pub fn spawn(&self) {
@@ -485,6 +496,16 @@ mod tests {
         assert!(err.contains("No matches found"), "{err}");
         let err = fetch_latest(&server, "mars", "a#b").unwrap_err();
         assert!(err.contains("Region"), "{err}");
+    }
+
+    #[test]
+    fn deathmatches_are_skipped() {
+        for mode in ["Deathmatch", "Team Deathmatch", "deathmatch", "hurm"] {
+            assert!(is_deathmatch(mode), "{mode}");
+        }
+        for mode in ["Competitive", "Unrated", "Swiftplay", "Spike Rush", "Premier", ""] {
+            assert!(!is_deathmatch(mode), "{mode}");
+        }
     }
 
     #[test]

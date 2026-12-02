@@ -86,6 +86,12 @@ const num = (v: unknown, d = 0) => (typeof v === "number" && Number.isFinite(v) 
 const str = (v: unknown, d = "") => (typeof v === "string" ? v : d);
 
 /** Converts a HenrikDev v4 match into a MatchSummary. Throws if it has no id. */
+/** Deathmatch and Team Deathmatch ("hurm"), by queue id or name: never checked for. */
+export function isDeathmatch(mode: string | null | undefined): boolean {
+  const m = (mode ?? "").trim().toLowerCase();
+  return m.includes("deathmatch") || m === "hurm";
+}
+
 export function fromHenrikV4(m: HMatch): MatchSummary {
   const meta = m.metadata ?? {};
   const id = str(meta.match_id);

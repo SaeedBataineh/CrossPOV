@@ -786,8 +786,9 @@ fn matches_status(state: State<'_, AppState>) -> MatchesStatus {
 }
 
 /// Asks the server for the latest match right away (the "Check now" button).
+/// None when the latest is a deathmatch (skipped).
 #[tauri::command]
-async fn check_matches_now(state: State<'_, AppState>) -> Result<MatchSummary, String> {
+async fn check_matches_now(state: State<'_, AppState>) -> Result<Option<MatchSummary>, String> {
     let watcher = state.matches.clone();
     tauri::async_runtime::spawn_blocking(move || watcher.check_now()).await.map_err(|e| e.to_string())?
 }
