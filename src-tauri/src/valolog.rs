@@ -15,14 +15,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::matches::MatchSummary;
 
-/// The match clock starts about this long after VALORANT went in game
-/// (8.1-9.6 s over 13 matches; checked against a recording, see the tests).
-const INGAME_TO_CLOCK_MS: u64 = 9_000;
-/// Round N+1 starts (its `start_ms`) this long after the log's round N end,
-/// in every round with a normal 30 s buy phase. Within 0.03 s in each of 5
-/// competitive matches; set so these matches come out where
-/// `INGAME_TO_CLOCK_MS` puts them on average, which a recording checked.
-const ROUND_END_TO_NEXT_START_MS: u64 = 31_700;
+/// The match clock starts about this long after VALORANT went in game, in a
+/// match with rounds: 7.2-7.9 s over 6 competitive matches (from their
+/// rounds, below)...
+const INGAME_TO_CLOCK_MS: u64 = 7_500;
+/// ...and in a deathmatch (one recording, see the tests).
+const INGAME_TO_CLOCK_DEATHMATCH_MS: u64 = 9_000;
+/// Round N+1 starts (its `start_ms`, when the barriers drop) this long after
+/// the log's round N end: the 30 s buy phase and 0.18 s. Within 0.03 s in
+/// every round of 6 competitive matches; the length itself from a recording
+/// (the round timer and kill banners of a 4K on Haven, see the tests). The
+/// first value, 31.7 s, borrowed from the deathmatch, drew kills 1.5 s late.
+const ROUND_END_TO_NEXT_START_MS: u64 = 30_180;
+/// Bumped when the constants change, so saved matches are worked out again.
+pub const VERSION: u32 = 2;
 /// Round ends that agree this closely are the same clock (a half's first
 /// round, with a 45 s buy phase, comes out 15 s off and is left out).
 const AGREE_MS: u64 = 1_000;
@@ -166,7 +172,7 @@ pub fn harvest(store: &Path, every_ms: u64) -> Timeline {
 pub fn match_zero(m: &MatchSummary, t: &Timeline) -> Option<(u64, Source)> {
     let started = crate::autoclip::started_ms(m)?;
     let ingame = t.ingame.iter().copied().find(|&x| x + 30_000 >= started && x <= started + MAX_INGAME_AFTER_MS)?;
-    let rough = ingame + INGAME_TO_CLOCK_MS;
+    let rough = ingame + if m.rounds.len() <= 1 { INGAME_TO_CLOCK_DEATHMATCH_MS } else { INGAME_TO_CLOCK_MS };
     // This match's round ends: after it went in game, before the next match did.
     let next_match = t.ingame.iter().copied().find(|&x| x > ingame).unwrap_or(u64::MAX);
     let until = (ingame + m.length_ms + 15 * 60_000).min(next_match);
@@ -292,6 +298,35 @@ mod tests {
         kept.merge(Timeline { ingame: vec![now - 10, now - 1], round_ends: vec![(now - 5, 0), (now - 4, 1)], read_ms: 0 }, now);
         assert_eq!(kept.ingame, vec![now - 10, now - 1]);
         assert_eq!(kept.round_ends, vec![(now - 5, 0), (now - 4, 1)]);
+    }
+
+    /// A real 4K on Haven (2026-12-01, round 20), an auto-clip 49.65 s long
+    /// ending at 1_796_168_421_336 ms. In the video, the round timer turns
+    /// 1:22 at 9.5 s (17 s into the round) and the kill banners come 0.1 s
+    /// after kills at 9.5, 11.8, 24.1 and 42.1 s. With 31.7 s, the first
+    /// constant, the marks were all 1.52 s late.
+    #[test]
+    fn haven_4k_marks_land_on_its_kills() {
+        let mut log = String::new();
+        log += &line("23.12.24:011", "LogPlatformSessionManager: Loopstate changed from PREGAME to INGAME").replace("11.30", "12.01");
+        for (time, n) in [("23.13.56:514", 0), ("23.15.12:110", 1), ("23.16.18:710", 2), ("23.17.35:152", 3), ("23.18.50:430", 4), ("23.19.55:667", 5)] {
+            log += &line(time, &format!("LogShooterGameState: Warning: AShooterGameState::OnRoundEnded for round '{n}'")).replace("11.30", "12.01");
+        }
+        let starts = [55_060, 114_825, 190_418, 257_010, 333_455, 408_734, 473_982];
+        let m = MatchSummary {
+            started_at: "2026-12-01T23:11:12.544Z".into(),
+            length_ms: 1_700_000,
+            rounds: starts.iter().enumerate().map(|(i, &s)| MatchRound { index: i as u32, winner: None, start_ms: Some(s) }).collect(),
+            ..Default::default()
+        };
+        let (zero, how) = match_zero(&m, &parse(log.as_bytes())).unwrap();
+        assert_eq!(how, Source::Rounds);
+        let clip_start = 1_796_168_421_336 - 49_650;
+        // Your kills (match clock ms), and where the video shows them (s into the clip).
+        for (kill, seen) in [(1_629_295, 9.49), (1_631_553, 11.75), (1_643_873, 24.06), (1_661_940, 42.13)] {
+            let mark = (zero + kill - clip_start) as f64 / 1000.0;
+            assert!((mark - seen).abs() < 0.2, "mark at {mark} s, kill at {seen} s");
+        }
     }
 
     /// A real deathmatch on Bind (2026-11-29). In the recording, you died to
