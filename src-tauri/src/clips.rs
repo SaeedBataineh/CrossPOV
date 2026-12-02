@@ -61,6 +61,11 @@ pub struct ClipMeta {
     pub agent: Option<String>,
     #[serde(default)]
     pub kills: Option<u32>,
+    /// Your VALORANT clips: seconds into the clip where you got a kill or
+    /// died, saved once the match's data is in, so the editor's kill marks
+    /// stay even when that match is no longer in the app's history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<Vec<f64>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,6 +92,7 @@ pub struct ClipInfo {
     pub made_ms: Option<u64>,
     pub agent: Option<String>,
     pub kills: Option<u32>,
+    pub marks: Option<Vec<f64>>,
 }
 
 fn is_video(p: &Path) -> bool {
@@ -176,6 +182,7 @@ fn build(root: &Path, path: PathBuf, kind: ClipKind, meta: &fs::Metadata) -> Opt
         made_ms: details.made_ms,
         agent: details.agent,
         kills: details.kills,
+        marks: details.marks,
     })
 }
 

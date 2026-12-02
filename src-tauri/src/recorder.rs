@@ -539,6 +539,7 @@ impl Recorder {
             made_ms: None,
             agent: None,
             kills: None,
+            marks: None,
         }
     }
 }
