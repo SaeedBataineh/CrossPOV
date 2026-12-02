@@ -241,6 +241,12 @@ export async function diagnostics(): Promise<string> {
   return tauriInvoke<string>("diagnostics");
 }
 
+/** Opens a web link in the default browser (the desktop window can't open new windows). */
+export async function openLink(url: string): Promise<void> {
+  if (isDesktop) await tauriInvoke<void>("open_link", { url });
+  else window.open(url, "_blank", "noopener,noreferrer");
+}
+
 export async function openClip(path: string): Promise<void> {
   if (!isDesktop) throw NEEDS_APP("Playing clips");
   await tauriInvoke<void>("open_clip", { path });
