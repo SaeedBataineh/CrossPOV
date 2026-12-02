@@ -133,6 +133,8 @@ export interface ClipInfo {
   /** Your VALORANT clips, once the match's data is in: your agent, and an auto-clip's kill count (5 = ace). */
   agent?: string | null;
   kills?: number | null;
+  /** Seconds into the clip where you got a kill or died, saved after the match. */
+  marks?: number[] | null;
 }
 
 /** "3K", "4K", "ACE". */

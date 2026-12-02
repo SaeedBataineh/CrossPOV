@@ -650,6 +650,8 @@ async fn trim_clip(app: AppHandle, state: State<'_, AppState>, path: String, sta
                 made_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64),
                 agent: info.agent.clone(),
                 kills: info.kills,
+                // The kept part's marks, from its own start.
+                marks: info.marks.as_ref().map(|ms| ms.iter().map(|t| t - start).filter(|t| (0.0..=end - start).contains(t)).collect()),
             },
         );
         clips::info(&root, &out, info.kind).ok_or_else(|| "The cut clip wasn't saved.".to_string())
