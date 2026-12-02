@@ -654,6 +654,24 @@ pub fn settle_stuck(state: &mut MatchStreamers, me_known: bool) {
     }
 }
 
+/// Drops streamers the server found only by name and no longer reports, e.g.
+/// a same-name channel it now knows was playing another game. Kept: channels
+/// linked by hand (`manual`, or a player in `linked`), and anyone with clips
+/// already saved.
+pub fn drop_unreported(state: &mut MatchStreamers, hits: &[StreamerHit], linked: &[String]) {
+    state.players.retain(|p| {
+        let keep = p.manual
+            || p.clips > 0
+            || !p.done.is_empty()
+            || linked.contains(&p.puuid)
+            || hits.iter().any(|h| h.puuid == p.puuid);
+        if !keep {
+            crate::trail(&format!("streamer clips: {} no longer reported for {}, removed", p.channel.login, state.match_id));
+        }
+        keep
+    });
+}
+
 /// Merges a fresh server answer into what we already know for a match.
 pub fn merge_hits(state: &mut MatchStreamers, hits: Vec<StreamerHit>, m: &MatchSummary, me: Option<&str>, s: &Settings) {
     for hit in hits {
@@ -961,6 +979,9 @@ impl StreamerWorker {
             let mut scanner_pending = false;
             match fetch_streamers(&s.server_url, m, me.as_deref()) {
                 Ok(check) => {
+                    // The server's latest answer is the truth for name-only finds.
+                    let linked: Vec<String> = self.links.all().into_iter().map(|l| l.puuid).collect();
+                    drop_unreported(&mut state, &check.hits, &linked);
                     merge_hits(&mut state, check.hits, m, me.as_deref(), &s);
                     // Scanner finds not yet linked to a player (and not one the user already linked).
                     let linked: Vec<String> = state.players.iter().map(|p| p.channel.login.to_lowercase()).collect();
@@ -1589,5 +1610,50 @@ mod tests {
         merge_hits(&mut state, vec![mate], &m, Some("me"), &five_sec());
         assert_eq!(state.players.len(), 1);
         assert_eq!(state.players[0].status, StreamerStatus::NoFights);
+    }
+
+    fn name_hit(puuid: &str, login: &str) -> StreamerHit {
+        StreamerHit {
+            puuid: puuid.into(),
+            name: login.into(),
+            tag: "0172".into(),
+            channel: Channel { id: login.into(), login: login.into(), display_name: login.into(), avatar: None },
+            vod: Some(Vod { id: "v".into(), url: "u".into(), started_at: "".into(), duration_sec: 7200.0, offset_sec: 3600.0, live: false }),
+            live_game: Some("VALORANT".into()),
+            verify: None,
+        }
+    }
+
+    #[test]
+    fn a_recheck_drops_a_name_only_streamer_the_server_no_longer_reports() {
+        let m = sample();
+        let mut state = MatchStreamers { match_id: m.id.clone(), ..Default::default() };
+        // deku#0172 was matched to twitch.tv/deku, a Deadlock channel.
+        merge_hits(&mut state, vec![name_hit("mate", "deku"), name_hit("st", "streamer")], &m, Some("me"), &five_sec());
+        assert_eq!(state.players.len(), 2);
+        // The fixed server answers without deku.
+        let hits = vec![name_hit("st", "streamer")];
+        drop_unreported(&mut state, &hits, &[]);
+        merge_hits(&mut state, hits, &m, Some("me"), &five_sec());
+        assert_eq!(state.players.len(), 1);
+        assert_eq!(state.players[0].channel.login, "streamer");
+        // An empty answer drops them all.
+        drop_unreported(&mut state, &[], &[]);
+        assert!(state.players.is_empty());
+    }
+
+    #[test]
+    fn a_recheck_keeps_linked_channels_and_saved_clips() {
+        let m = sample();
+        let mut state = MatchStreamers { match_id: m.id.clone(), ..Default::default() };
+        let hits = vec![name_hit("a", "manual"), name_hit("b", "linked"), name_hit("c", "clipped"), name_hit("d", "started"), name_hit("e", "gone")];
+        merge_hits(&mut state, hits, &m, Some("me"), &five_sec());
+        state.players[0].manual = true; // linked by hand in this match
+        state.players[2].clips = 1; // clips saved
+        state.players[3].done = vec!["r1".into()]; // a fight saved
+        // The server reports none of them now; "b" is in the LinkStore.
+        drop_unreported(&mut state, &[], &["b".into()]);
+        let left: Vec<&str> = state.players.iter().map(|p| p.channel.login.as_str()).collect();
+        assert_eq!(left, ["manual", "linked", "clipped", "started"]);
     }
 }
