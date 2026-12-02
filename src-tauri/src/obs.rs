@@ -48,6 +48,8 @@ pub struct Profile {
 /// (it would show the wrong moment) and CrossPOV turns on the light preset.
 /// Same as the recorder's `MAX_LAG_S`.
 const MAX_LAG_S: f64 = 3.0;
+/// The auto-clip recording this far behind turns on the light preset too.
+const MAX_SESSION_LAG_S: f64 = 30.0;
 
 /// What the recorder records.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -96,6 +98,8 @@ pub struct Obs {
     pub light: bool,
     /// Already said that even the light preset falls behind.
     told_still_behind: bool,
+    /// Already said the auto-clip recording fell behind.
+    told_session_behind: bool,
 }
 
 /// Why a clip wasn't saved when the encoder had fallen `lag` seconds behind.
@@ -184,7 +188,7 @@ impl Obs {
                 Err(e) => return Err(format!("the recorder couldn't connect: {e}")),
             }
         };
-        let mut obs = Obs { child, conn, log, profile, capture: None, game_shown: true, light: false, told_still_behind: false };
+        let mut obs = Obs { child, conn, log, profile, capture: None, game_shown: true, light: false, told_still_behind: false, told_session_behind: false };
         // libobs loading its plugins takes a moment; then it says it's ready.
         obs.read_reply(Duration::from_secs(60))?;
         let p = profile_json(&obs.profile);
@@ -254,6 +258,16 @@ impl Obs {
         let lag = reply.as_ref().and_then(|v| v["lag_sec"].as_f64()).unwrap_or(0.0);
         if running && lag > MAX_LAG_S {
             self.fell_behind(lag);
+        }
+        // The auto-clip recording behind too (its clips still line up, see
+        // autoclip::pieces, but they come later and it holds the backlog in memory).
+        let session_lag = reply.as_ref().and_then(|v| v["session_lag_sec"].as_f64()).unwrap_or(0.0);
+        if running && session_lag > MAX_SESSION_LAG_S {
+            if !self.told_session_behind {
+                crate::trail(&format!("recording: the auto-clip recording is {session_lag:.0} s behind"));
+                self.told_session_behind = true;
+            }
+            self.fell_behind(session_lag);
         }
         if !running {
             crate::trail("recorder: the replay buffer had stopped; starting it again");
@@ -441,7 +455,7 @@ mod tests {
         let (stream, _) = listener.accept().unwrap();
         let profile = Profile { encoder: VideoEncoder::Cpu, hevc: false, kbps: 1000, buffer_seconds: 30, format: "mp4", separate_tracks: false, replay_dir: PathBuf::from("x"), session_dir: None, light: false };
         let child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" }).args(if cfg!(windows) { vec!["/c", "exit"] } else { vec![] }).spawn().unwrap();
-        let mut obs = Obs { child, conn: BufReader::new(stream), log: PathBuf::from("none"), profile, capture: None, game_shown: true, light: false, told_still_behind: false };
+        let mut obs = Obs { child, conn: BufReader::new(stream), log: PathBuf::from("none"), profile, capture: None, game_shown: true, light: false, told_still_behind: false, told_session_behind: false };
         obs.read_reply(Duration::from_secs(5)).unwrap();
         assert!(obs.save_replay().is_err(), "nothing recorded yet");
         let cap = Capture {
