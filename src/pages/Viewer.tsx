@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Camera, CaretLeft, CaretRight, FolderOpen, PencilSimple, Trash } from "@phosphor-icons/react";
 import { PlayerControls, fine, type Range } from "../components/ClipPlayer";
 import { Avatar, cardMeta, cardTitle, clipPicture, renameClip } from "../components/ui";
-import { clipVideoSrc, copyForDiscord, findMe, isDesktop, openClip, revealClip, saveFrame, syncStreamerClips, trimClip, type ClipInfo, type MatchStreamers, type MatchSummary } from "../lib/backend";
+import { clipVideoSrc, copyForDiscord, scrubProxy, findMe, isDesktop, openClip, revealClip, saveFrame, syncStreamerClips, trimClip, type ClipInfo, type MatchStreamers, type MatchSummary } from "../lib/backend";
 import { result, resultColor } from "../lib/matchInfo";
 import { findPairs, fightMarks, matchOf, pairsWith, vodLink } from "../lib/pairs";
 import type { Settings } from "../lib/settings";
@@ -27,6 +27,24 @@ function useVideoSrc(clip: ClipInfo | undefined) {
       alive = false;
     };
   }, [clip]);
+  return src;
+}
+
+/** The clip's scrub proxy once it's ready (made in the background on first open). */
+function useScrubProxy(clip: ClipInfo | undefined, enabled: boolean) {
+  const [src, setSrc] = useState<string | null>(null);
+  const path = clip?.path;
+  useEffect(() => {
+    setSrc(null);
+    if (!path || !enabled) return;
+    let alive = true;
+    // Let the clip start playing first.
+    const t = setTimeout(() => void scrubProxy(path).then((url) => alive && setSrc(url)), 400);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [path, enabled]);
   return src;
 }
 
@@ -99,7 +117,7 @@ function SideBySide({ mine, theirs, mineSrc, theirSrc, offsetSec, onSaveTiming }
           <figcaption><span className="tag them">THEM</span>{theirs.streamer ?? "Streamer"}</figcaption>
         </figure>
       </div>
-      <PlayerControls video={a} box={box} fallbackDuration={mine.durationSec ?? 0} marks={[]} trim={null} />
+      <PlayerControls video={a} box={box} src={mineSrc} fallbackDuration={mine.durationSec ?? 0} marks={[]} trim={null} />
       </div>
       <div className="row-wrap" style={{ gap: 8 }}>
         <span className="muted small">These controls play both. If they're slightly out of step:</span>
@@ -158,6 +176,7 @@ export default function Viewer({
   const mineSrc = useVideoSrc(mine);
   const theirSrc = useVideoSrc(theirs);
   const src = view === "mine" ? mineSrc : theirSrc;
+  const proxySrc = useScrubProxy(view === "both" ? undefined : shownClip, Boolean(src));
   const video = useRef<HTMLVideoElement>(null);
   const box = useRef<HTMLDivElement>(null);
   /** The part to keep while cutting; null when not cutting. */
@@ -324,6 +343,9 @@ export default function Viewer({
                     key={shownClip.path}
                     video={video}
                     box={box}
+                    src={src}
+                    proxySrc={proxySrc}
+                    bookmarkKey={shownClip.path}
                     fallbackDuration={shownClip.durationSec ?? 0}
                     marks={marks}
                     trim={trim}
@@ -335,7 +357,7 @@ export default function Viewer({
                     <div className="cut-panel" role="group" aria-label="Cut">
                       <div className="cut-range">
                         <b className="row" style={{ gap: 6 }}>Keep {fine(trim.start)} <ArrowRight size={14} weight="bold" aria-label="to" /> {fine(trim.end)}</b>
-                        <span className="muted">{(trim.end - trim.start).toFixed(1)} s · drag the white handles, or press I / O at the play position</span>
+                        <span className="muted">{(trim.end - trim.start).toFixed(1)} s · drag the blue handles, or press I / O at the playhead</span>
                       </div>
                       <div className="row-wrap" style={{ gap: 8 }}>
                         <button type="button" className="btn primary sm-btn" disabled={Boolean(busy)} onClick={() => void saveCut(true)} title="Re-encodes on your graphics card: frame-exact, a few seconds">Save cut</button>

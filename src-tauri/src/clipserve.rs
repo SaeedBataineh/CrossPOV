@@ -100,7 +100,14 @@ fn serve_requests(conn: TcpStream) {
 }
 
 fn respond(out: &mut TcpStream, method: &str, target: &str, range: Option<&str>) -> std::io::Result<()> {
-    let file = file_for(target).filter(|_| method == "GET" || method == "HEAD");
+    // The player reads the clip's index (its keyframes, for smooth scrubbing)
+    // with a range request from the page: let the browser ask first.
+    if method == "OPTIONS" {
+        return out.write_all(
+            b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Max-Age: 600\r\nContent-Length: 0\r\n\r\n",
+        );
+    }
+    let file =file_for(target).filter(|_| method == "GET" || method == "HEAD");
     let Some(mut f) = file.and_then(|p| File::open(p).ok()) else {
         return out.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
     };
@@ -111,7 +118,7 @@ fn respond(out: &mut TcpStream, method: &str, target: &str, range: Option<&str>)
     let count = end + 1 - start;
     let status = if range.is_some() { "206 Partial Content" } else { "200 OK" };
     let mut head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: {count}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n"
+        "HTTP/1.1 {status}\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: {count}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range\r\n"
     );
     if range.is_some() {
         head.push_str(&format!("Content-Range: bytes {start}-{end}/{len}\r\n"));
@@ -201,6 +208,21 @@ mod tests {
         assert!(part.starts_with("HTTP/1.1 206"), "{part}");
         assert!(part.contains("Content-Range: bytes 2-4/10") && part.ends_with("234"), "{part}");
         assert!(get("/wrong-key/1.mp4", "").starts_with("HTTP/1.1 404"));
+        // The page's range request for the index is allowed.
+        let addr = url.trim_start_matches("http://").split('/').next().unwrap().to_string();
+        let mut c = TcpStream::connect(addr).unwrap();
+        write!(c, "OPTIONS {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+        c.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 1024];
+        while let Ok(n) = c.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&buf[..n]);
+        }
+        let pre = String::from_utf8_lossy(&got);
+        assert!(pre.starts_with("HTTP/1.1 204") && pre.contains("Access-Control-Allow-Headers: Range"), "{pre}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
