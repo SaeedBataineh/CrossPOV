@@ -457,6 +457,9 @@ function Games({ draft, set }: { draft: S; set: <K extends keyof S>(key: K, valu
         <Row label="Fullscreen apps" help="anything running fullscreen or borderless fullscreen is recorded, except browsers, video players and launchers">
           <Toggle label="Record fullscreen apps" checked={draft.recordFullscreen} onChange={(v) => set("recordFullscreen", v)} />
         </Row>
+        <Row label="Web browser" help="when no game is open, your browser's screen and sound are recorded instead. A game always comes first">
+          <Toggle label="Record the browser when no game is open" checked={draft.recordBrowser} onChange={(v) => set("recordBrowser", v)} />
+        </Row>
         <Row label="Games CrossPOV knows" help={`${known.length || "70+"} popular games, recorded even in a window`}>
           <button type="button" className="b sm" onClick={() => setShowKnown((v) => !v)} aria-expanded={showKnown}>{showKnown ? "Hide list" : "Show list"}</button>
         </Row>

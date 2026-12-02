@@ -301,7 +301,10 @@ impl Recorder {
     fn tick_obs(&self, game: Option<Game>, detected: VideoEncoder) {
         let mut inner = self.lock();
         let settings = inner.settings.clone();
-        let game_only = settings.capture == crate::settings::Capture::Window;
+        // A browser (no game open) is recorded by its screen: Game Capture
+        // can't hook a browser's picture.
+        let browser = game.as_ref().is_some_and(|g| g.is_browser());
+        let game_only = settings.capture == crate::settings::Capture::Window && !browser;
         let no_window = game_only && game.as_ref().is_some_and(|g| g.hwnd == 0);
         if no_window && !inner.waiting_for_window {
             crate::trail("recording: waiting for the game's window (Game window mode never records the desktop)");
@@ -390,18 +393,23 @@ impl Recorder {
         // What it should record now.
         let desired = game.as_ref().filter(|_| want).map(|g| {
             let size = if game_only { capture_size(g.window_size, g.screen_size) } else { g.screen_size }.unwrap_or((1920, 1080));
+            let mut apps: Vec<(String, f32)> = settings.apps.iter().filter(|a| a.enabled).map(|a| (a.exe.clone(), a.volume as f32 / 100.0)).collect();
+            // The browser's sound stands in for the game's.
+            if browser && settings.game_audio && !apps.iter().any(|(e, _)| e.eq_ignore_ascii_case(&g.exe)) {
+                apps.insert(0, (g.exe.clone(), settings.game_volume as f32 / 100.0));
+            }
             crate::obs::Capture {
                 source: if game_only {
                     crate::obs::Source::Game { exe: g.exe.clone(), class: crate::obs::window_names(g.hwnd).1 }
                 } else {
-                    crate::obs::Source::Screen { origin: g.screen_origin, game: (g.hwnd != 0).then(|| (g.exe.clone(), crate::obs::window_names(g.hwnd).1)) }
+                    crate::obs::Source::Screen { origin: g.screen_origin, game: (g.hwnd != 0 && !browser).then(|| (g.exe.clone(), crate::obs::window_names(g.hwnd).1)) }
                 },
                 size,
                 out_size: obs_output_size(size, settings.resolution),
                 fps: settings.fps,
                 game_audio: settings.game_audio.then(|| settings.game_volume as f32 / 100.0),
                 desktop_audio: settings.audio_mode == crate::settings::AudioMode::Desktop,
-                apps: settings.apps.iter().filter(|a| a.enabled).map(|a| (a.exe.clone(), a.volume as f32 / 100.0)).collect(),
+                apps,
                 mic: settings.microphone.then(|| settings.mic_volume as f32 / 100.0),
                 mic_device: settings.mic_device.clone(),
                 denoise_mic: settings.microphone && settings.mic_noise_suppression,

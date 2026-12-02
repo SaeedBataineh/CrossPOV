@@ -48,6 +48,8 @@ export interface Settings {
   // Which games to record
   /** Any app running fullscreen counts as a game. */
   recordFullscreen: boolean;
+  /** No game open: record the web browser instead (games always come first). */
+  recordBrowser: boolean;
   customGames: CustomGame[];
   /** Programs never recorded (exe names). */
   ignoredGames: string[];
@@ -110,6 +112,7 @@ export const DEFAULT_SETTINGS: Settings = {
   codec: "h264",
   captureMode: "screen",
   recordFullscreen: true,
+  recordBrowser: true,
   customGames: [],
   ignoredGames: [],
   hotkey: "F9",

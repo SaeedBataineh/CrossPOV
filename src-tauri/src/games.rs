@@ -6,6 +6,11 @@
 //! 2. one you added in Settings,
 //! 3. any other app running fullscreen or borderless fullscreen in front.
 //!
+//! Only when none of those is open, the web browser is recorded instead
+//! (`record_browser`): the one in front, else the one recorded last while
+//! it's still open, else any open browser window. A game starting takes over
+//! straight away.
+//!
 //! An app found by being fullscreen stays "the game" until it closes, so
 //! alt-tabbing out doesn't stop the recording. Apps in `ignored_games` are
 //! never recorded. Nothing here touches the game: it only reads the process
@@ -110,6 +115,23 @@ const NOT_GAMES: &[&str] = &[
     "netflix.exe", "photos.exe", "microsoft.photos.exe", "snippingtool.exe", "screenclippinghost.exe",
 ];
 
+/// Web browsers, recorded when no game is open: (exe, name), in the order
+/// tried when none is in front.
+pub const BROWSERS: &[(&str, &str)] = &[
+    ("chrome.exe", "Chrome"),
+    ("msedge.exe", "Edge"),
+    ("firefox.exe", "Firefox"),
+    ("opera_gx.exe", "Opera GX"),
+    ("opera.exe", "Opera"),
+    ("brave.exe", "Brave"),
+    ("vivaldi.exe", "Vivaldi"),
+    ("arc.exe", "Arc"),
+];
+
+fn browser_name(exe: &str) -> Option<&'static str> {
+    BROWSERS.iter().find(|(e, _)| e.eq_ignore_ascii_case(exe)).map(|(_, n)| *n)
+}
+
 /// How a game was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,6 +140,8 @@ pub enum Found {
     Known,
     Yours,
     Fullscreen,
+    /// No game open: the web browser.
+    Browser,
 }
 
 /// The game being played.
@@ -166,6 +190,16 @@ impl Game {
         Self { name: "Desktop".into(), found: Found::Yours, ..Self::default() }
     }
 }
+
+impl Game {
+    /// The browser fallback, not a game.
+    pub fn is_browser(&self) -> bool {
+        self.found == Found::Browser
+    }
+}
+
+/// When the browser's window was last looked up.
+static BROWSER_CHECKED: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// When the listed game's screen was last looked up.
 static SCREEN_CHECKED: Mutex<Option<Instant>> = Mutex::new(None);
@@ -285,6 +319,8 @@ pub fn detect(s: &Settings) -> Option<Game> {
             pid: Some(front.pid),
         })
     });
+    // 4: no game at all: the web browser.
+    let found = found.or_else(|| if s.record_browser { browser(s, current.as_ref()) } else { None });
     // Note the game in the activity log when it changes (shows up in crash reports).
     let before = current.as_ref().map(|g| g.exe.to_lowercase());
     let now = found.as_ref().map(|g| g.exe.to_lowercase());
@@ -301,6 +337,52 @@ pub fn detect(s: &Settings) -> Option<Game> {
     found
 }
 
+/// The browser to record when no game is open: the one in front, else the
+/// one recorded last (while its window is open), else the first open one.
+/// Its window is looked up again every 10 s, or as soon as another browser
+/// comes to the front.
+fn browser(s: &Settings, current: Option<&Game>) -> Option<Game> {
+    let usable = |exe: &str| browser_name(exe).is_some() && !ignored(s, exe);
+    let front = window::front_pid().and_then(|pid| procs::shared(|p| p.names(&[pid])).remove(&pid)).filter(|e| usable(e));
+    let last = current.filter(|g| g.is_browser() && usable(&g.exe));
+    let mut checked = BROWSER_CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(g) = last {
+        let other_in_front = front.as_ref().is_some_and(|f| !f.eq_ignore_ascii_case(&g.exe));
+        let fresh = checked.is_some_and(|t| t.elapsed() < SCREEN_RECHECK);
+        if !other_in_front && fresh && window::still_open(g.hwnd) {
+            return Some(g.clone());
+        }
+    }
+    *checked = Some(Instant::now());
+    let running = procs::shared(|p| p.running_names());
+    let candidates = front
+        .into_iter()
+        .chain(last.map(|g| g.exe.clone()))
+        .chain(BROWSERS.iter().map(|(e, _)| e.to_string()))
+        .filter(|e| running.contains(&e.to_lowercase()) && usable(e));
+    for exe in candidates {
+        // Only a browser with a real window: Edge and Chrome keep running in the background.
+        if let Some(spot) = window::screen_of_process(&exe) {
+            let name = browser_name(&exe).unwrap_or_default().to_string();
+            return Some(Game {
+                name,
+                exe,
+                found: Found::Browser,
+                output_idx: spot.output_idx,
+                hmonitor: spot.hmonitor,
+                screen_origin: spot.screen_origin,
+                screen_height: spot.screen_height,
+                hwnd: spot.hwnd,
+                window_size: spot.window_size,
+                screen_size: spot.screen_size,
+                refresh_hz: spot.refresh_hz,
+                pid: None,
+            });
+        }
+    }
+    None
+}
+
 /// Whether another window is in front of the game on its screen (you
 /// tabbed out to the desktop, Discord, a browser). A window in front on
 /// another monitor doesn't count: the game's screen still shows the game.
@@ -308,9 +390,10 @@ pub fn covered(game: &Game) -> bool {
     window::covered(&game.exe, game.hwnd)
 }
 
-/// The game the recorder last saw, for the updater ("wait until the game closes").
+/// The game the recorder last saw, for the updater ("wait until the game
+/// closes"). A browser being recorded isn't a game: updates don't wait for it.
 pub fn last_seen() -> Option<Game> {
-    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|g| !g.is_browser())
 }
 
 /// Where a game is: its screen and window.
@@ -455,6 +538,20 @@ mod window {
         String::from_utf16_lossy(&buf[..n.max(0) as usize])
     }
 
+    /// The process of the window in front, if any.
+    pub(super) fn front_pid() -> Option<u32> {
+        // SAFETY: plain Win32 queries on the front window; `pid` is a valid local.
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_invalid() {
+                return None;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            (pid != 0).then_some(pid)
+        }
+    }
+
     pub(super) fn fullscreen_front() -> Option<Front> {
         // SAFETY: plain Win32 queries on the front window; out-params are valid locals.
         unsafe {
@@ -526,6 +623,9 @@ mod window {
     pub(super) fn fullscreen_front() -> Option<Front> {
         None
     }
+    pub(super) fn front_pid() -> Option<u32> {
+        None
+    }
     pub(super) fn still_open(_hwnd: u64) -> bool {
         false
     }
@@ -556,6 +656,22 @@ mod tests {
             assert!(!NOT_GAMES.contains(&exe.to_lowercase().as_str()), "{exe} is listed as both");
         }
         assert!(NOT_GAMES.iter().all(|e| *e == e.to_lowercase()), "NOT_GAMES is compared in lower case");
+    }
+
+    #[test]
+    fn browsers_are_not_games() {
+        for (exe, _) in BROWSERS {
+            assert!(NOT_GAMES.contains(&exe.to_lowercase().as_str()), "{exe}: a fullscreen browser isn't a game");
+            assert!(!KNOWN_GAMES.iter().any(|(g, _)| g.eq_ignore_ascii_case(exe)));
+        }
+        assert_eq!(browser_name("CHROME.EXE"), Some("Chrome"));
+        assert_eq!(browser_name("cs2.exe"), None);
+    }
+
+    #[test]
+    fn ignored_browsers_are_never_picked() {
+        let s = Settings { ignored_games: BROWSERS.iter().map(|(e, _)| e.to_string()).collect(), ..Settings::default() };
+        assert!(browser(&s, None).is_none());
     }
 
     #[test]

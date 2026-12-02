@@ -141,6 +141,8 @@ pub struct Settings {
     // Which games to record
     /// Any app running fullscreen (or borderless fullscreen) counts as a game.
     pub record_fullscreen: bool,
+    /// No game open: record the web browser instead (games always come first).
+    pub record_browser: bool,
     /// Games you added by hand (their .exe).
     pub custom_games: Vec<CustomGame>,
     /// Programs never to record, even if fullscreen or on the built-in list (exe names).
@@ -210,6 +212,7 @@ impl Default for Settings {
             codec: Codec::H264,
             capture: Capture::Screen,
             record_fullscreen: true,
+            record_browser: true,
             custom_games: Vec::new(),
             ignored_games: Vec::new(),
             hotkey: "F9".into(),
