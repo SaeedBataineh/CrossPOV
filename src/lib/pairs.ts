@@ -17,7 +17,7 @@ export function clockZero(m: MatchSummary): number {
 }
 
 /** Real time (ms) a clip starts and ends, if we can tell. */
-function clipSpan(c: ClipInfo, matches: MatchSummary[]): [number, number] | null {
+export function clipSpan(c: ClipInfo, matches: MatchSummary[]): [number, number] | null {
   const len = (c.durationSec ?? 0) * 1000;
   if (c.kind === "mine") return len ? [c.createdMs - len, c.createdMs] : null;
   const m = c.matchId ? matches.find((x) => x.id === c.matchId) : undefined;
