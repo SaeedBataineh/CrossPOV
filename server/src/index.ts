@@ -12,9 +12,9 @@
 // upstream once, which keeps us inside the free rate limit.
 
 import { fromHenrikV4, type HMatch, type MatchSummary } from "./match.ts";
-import { scannerHealth, scannerLinks, scannerSaveLinks, scannerStreams, scannerVerify, type ScannerEnv } from "./scanner.ts";
+import { scannerForgetLinks, scannerHealth, scannerLinks, scannerSaveLinks, scannerStreams, scannerVerify, type ScannerEnv } from "./scanner.ts";
 import { clientVersion, LATEST_JSON, outdated, parseLatest, type Latest } from "./appVersion.ts";
-import { checkChannel, findStreamers, isMainAccount, twitchAvatar, TwitchError, type TwitchEnv } from "./twitch.ts";
+import { checkChannel, findStreamers, isMainAccount, twitchAvatar, TwitchError, type TwitchEnv, type WrongGame } from "./twitch.ts";
 
 /** A Workers Rate Limiting binding (wrangler.jsonc "ratelimits"). */
 interface RateLimit {
@@ -244,12 +244,17 @@ async function streamers(region: string, id: string, url: URL, env: Env, ctx?: E
   // older ones hardly change, so they're kept longer.
   const ageMs = Date.now() - Date.parse(match.startedAt) - match.lengthMs;
   const ttl = ageMs > 6 * 3_600_000 ? 6 * 3600 : STREAMERS_TTL;
-  const all = await cachedData(`streamers/${id.toLowerCase()}`, ttl, ctx, async () => {
+  // "v2": answers cached before channels were checked for the game they streamed.
+  const all = await cachedData(`streamers/v2/${id.toLowerCase()}`, ttl, ctx, async () => {
     try {
       // Channels saved earlier for these players (mains and smurfs) are checked first.
+      // One saved only because of its name proves nothing more than the name,
+      // so it has to show VALORANT like any other name match.
       const known = await scannerLinks(env, match.players.map((p) => p.puuid));
-      const found = await findStreamers(env, match, undefined, new Map([...known].map(([puuid, l]) => [puuid, l.login])));
-      // Remember who streams on which account (checked: live under that name, or saved before).
+      const trusted = new Set([...known].filter(([, l]) => l.source !== "name").map(([puuid]) => puuid));
+      const wrongGame: WrongGame[] = [];
+      const found = await findStreamers(env, match, undefined, new Map([...known].map(([puuid, l]) => [puuid, l.login])), trusted, wrongGame);
+      // Remember who streams on which account (checked: live with VALORANT under that name, or saved before).
       const save = scannerSaveLinks(env, found.map((s) => ({
         puuid: s.puuid,
         login: s.channel.login.toLowerCase(),
@@ -257,8 +262,13 @@ async function streamers(region: string, id: string, url: URL, env: Env, ctx?: E
         kind: isMainAccount(s.name, s.channel.login) || known.get(s.puuid)?.kind === "main" ? "main" : "smurf",
         source: known.has(s.puuid) ? "saved" : "name",
       })));
-      if (ctx) ctx.waitUntil(save);
-      else await save;
+      // A name-only link whose channel streamed another game while its player
+      // was in this match belongs to someone else with that name: forget it.
+      const wrong = wrongGame.filter((w) => w.verdict === "other" && known.get(w.puuid)?.source === "name" && known.get(w.puuid)?.login === w.login);
+      const forget = scannerForgetLinks(env, wrong.map((w) => ({ puuid: w.puuid, login: w.login })));
+      const writes = Promise.all([save, forget]);
+      if (ctx) ctx.waitUntil(writes);
+      else await writes;
       return { matchId: match.id, checkedAt: new Date().toISOString(), streamers: found };
     } catch (err) {
       if (err instanceof TwitchError) throw new HttpError(503, err.message);

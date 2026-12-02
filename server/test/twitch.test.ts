@@ -1,6 +1,17 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { findStreamers, isMainAccount, loginCandidates, parseTwitchDuration, resetTwitchToken, twitchAvatar, vodCovers } from "../src/twitch.ts";
+import {
+  findStreamers,
+  gamesBetween,
+  gameVerdict,
+  isMainAccount,
+  loginCandidates,
+  parseTwitchDuration,
+  resetTwitchToken,
+  twitchAvatar,
+  vodCovers,
+  type WrongGame,
+} from "../src/twitch.ts";
 import type { MatchSummary } from "../src/match.ts";
 
 const START = "2026-11-24T19:00:00.000Z";
@@ -30,7 +41,26 @@ const ENV = {
   TWITCH_CLIENT_SECRET: "secret",
   TWITCH_API_BASE: "https://api.test",
   TWITCH_AUTH_BASE: "https://id.test",
+  TWITCH_GQL_BASE: "https://gql.test",
 };
+
+type Chapter = [startSec: number, durationSec: number, game: string];
+/** Twitch GraphQL's answer about these VODs: a game, or chapters when they switched games. */
+async function gqlReply(req: RequestInit | undefined, vods: Record<string, string | null | Chapter[]>): Promise<Response> {
+  const query = String(JSON.parse(String(req?.body)).query);
+  const data: Record<string, unknown> = {};
+  for (const [, alias, id] of query.matchAll(/(v\d+): video\(id: "([^"]+)"\)/g)) {
+    const v = vods[id];
+    if (v === undefined) data[alias] = null;
+    else if (Array.isArray(v))
+      data[alias] = {
+        game: { name: v[v.length - 1][2] },
+        moments: { edges: v.map(([s, d, g]) => ({ node: { positionMilliseconds: s * 1000, durationMilliseconds: d * 1000, details: { game: { name: g } } } })) },
+      };
+    else data[alias] = { game: v === null ? null : { name: v }, moments: { edges: [] } };
+  }
+  return Response.json({ data });
+}
 
 beforeEach(() => resetTwitchToken());
 
@@ -58,11 +88,12 @@ test("a VOD counts only if it was recording when the match started", () => {
 test("finds players who were streaming during the match", async () => {
   const seen: string[] = [];
   const real = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     seen.push(url.pathname + url.search);
     const reply = (data: unknown) => Response.json({ data });
     if (url.host === "id.test") return Response.json({ access_token: "tok", expires_in: 3600 });
+    if (url.host === "gql.test") return gqlReply(init, { v1: "VALORANT" });
     if (url.pathname === "/helix/users") {
       const logins = url.searchParams.getAll("login");
       assert.ok(!logins.includes("memyself"), "the requester is never looked up");
@@ -109,6 +140,7 @@ test("finds players who were streaming during the match", async () => {
     assert.equal(noVod.vod, null, "live during the match but VODs are off");
     assert.ok(!found.some((f) => f.puuid === "p2"), "same name, wrong time: ignored");
     assert.equal(seen.filter((s) => s.startsWith("/helix/users")).length, 1, "one users call for the whole lobby");
+    assert.equal(seen.filter((s) => s.startsWith("/gql")).length, 1, "one game lookup for every VOD");
   } finally {
     globalThis.fetch = real;
   }
@@ -164,9 +196,13 @@ test("a smurf saved before is found though its name matches nothing", async () =
   }) as typeof fetch;
   try {
     // "random guy" (p2) is NaturE's smurf, saved earlier.
-    const found = await findStreamers(ENV, MATCH, "me", new Map([["p2", "nature"]]));
+    // Its VOD showed the match before (scoreboard), so a game Twitch won't
+    // tell us (here: no answer at all) doesn't count against it.
+    const found = await findStreamers(ENV, MATCH, "me", new Map([["p2", "nature"]]), new Set(["p2"]));
     assert.deepEqual(found.map((f) => [f.puuid, f.channel.login]), [["p2", "nature"]]);
     assert.equal(found[0].vod?.offsetSec, 3600);
+    // Saved only because of a name, it has to show VALORANT like any name match.
+    assert.deepEqual(await findStreamers(ENV, MATCH, "me", new Map([["p2", "nature"]])), []);
   } finally {
     globalThis.fetch = real;
   }
@@ -186,4 +222,123 @@ test("twitchAvatar keeps only Twitch profile pictures, at a small size", () => {
   assert.equal(twitchAvatar("https://example.com/jtv_user_pictures/a-300x300.png"), undefined);
   assert.equal(twitchAvatar("http://static-cdn.jtvnw.net/jtv_user_pictures/a-300x300.png"), undefined);
   assert.equal(twitchAvatar(undefined), undefined);
+});
+
+test("works out which games were on a VOD during the match", () => {
+  assert.deepEqual(gamesBetween({ game: "VALORANT", chapters: [] }, 600, 2400), ["VALORANT"]);
+  const switched = {
+    game: "Just Chatting",
+    chapters: [
+      { startSec: 0, durationSec: 1800, game: "Deadlock" },
+      { startSec: 1800, durationSec: 3600, game: "VALORANT" },
+      { startSec: 5400, durationSec: 0, game: "Just Chatting" },
+    ],
+  };
+  assert.deepEqual(gamesBetween(switched, 600, 1500), ["Deadlock"]);
+  assert.deepEqual(gamesBetween(switched, 1700, 3500), ["Deadlock", "VALORANT"]);
+  assert.deepEqual(gamesBetween(switched, 6000, 7000), ["Just Chatting"], "the chapter still running");
+  assert.equal(gameVerdict(["VALORANT"]), "valorant");
+  assert.equal(gameVerdict(["Deadlock", "Valorant"]), "valorant", "switched to VALORANT during the match");
+  assert.equal(gameVerdict(["Deadlock"]), "other");
+  assert.equal(gameVerdict([null, ""]), "unknown");
+  assert.equal(gameVerdict([]), "unknown");
+});
+
+/**
+ * A lobby where several players share a name with a Twitch channel. Each
+ * channel is live from before the match; what it streamed differs.
+ */
+function lobbyFetch(opts: { gql: "ok" | "down"; channelGame?: string; seen?: string[] }) {
+  const players = ["deku", "tenzlike", "switcher", "chatter", "offline"];
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    opts.seen?.push(url.host + url.pathname);
+    const reply = (data: unknown) => Response.json({ data });
+    if (url.host === "id.test") return Response.json({ access_token: "tok", expires_in: 3600 });
+    if (url.host === "gql.test") {
+      if (opts.gql === "down") return new Response("nope", { status: 500 });
+      return gqlReply(init, {
+        "100": "Deadlock", // deku: a Deadlock streamer who happens to be called deku
+        "200": "VALORANT", // a real VALORANT streamer named like the player
+        "300": [[0, 1800, "Deadlock"], [1800, 0, "VALORANT"]], // switched to VALORANT before the match
+        "400": [[0, 3000, "VALORANT"], [3000, 0, "Just Chatting"]], // VALORANT earlier, Just Chatting during the match
+      });
+    }
+    if (url.pathname === "/helix/users") {
+      const logins = url.searchParams.getAll("login");
+      return reply(players.map((login, i) => ({ id: String(i + 1), login, display_name: login })).filter((u) => logins.includes(u.login)));
+    }
+    if (url.pathname === "/helix/streams") {
+      return reply([
+        { id: "s1", user_id: "1", game_name: "Deadlock", started_at: new Date(startMs - 3_600_000).toISOString() },
+        { id: "s2", user_id: "2", game_name: "VALORANT", started_at: new Date(startMs - 3_600_000).toISOString() },
+      ]);
+    }
+    if (url.pathname === "/helix/channels") return reply(opts.channelGame ? [{ game_name: opts.channelGame }] : []);
+    if (url.pathname === "/helix/videos") {
+      const user = Number(url.searchParams.get("user_id"));
+      if (user >= 1 && user <= 4)
+        return reply([{ id: String(user * 100), url: `https://www.twitch.tv/videos/${user * 100}`, created_at: new Date(startMs - 3_600_000).toISOString(), duration: "3h", type: "archive", stream_id: `s${user}` }]);
+      return reply([]); // "offline" wasn't streaming at all
+    }
+    throw new Error("unexpected " + url);
+  }) as typeof fetch;
+}
+
+const LOBBY: MatchSummary = {
+  ...MATCH,
+  players: [
+    MATCH.players[0],
+    ...["deku", "tenzlike", "switcher", "chatter", "offline"].map((name, i) => ({ puuid: `q${i}`, name, tag: "0172", team: "Blue", agent: "Cypher", kills: 0, deaths: 0, assists: 0 })),
+  ],
+};
+
+test("a channel named like a player counts only if it was streaming VALORANT during the match", async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = lobbyFetch({ gql: "ok" });
+  try {
+    const wrong: WrongGame[] = [];
+    const found = await findStreamers(ENV, LOBBY, "me", undefined, undefined, wrong);
+    assert.deepEqual(found.map((f) => f.channel.login).sort(), ["switcher", "tenzlike"], JSON.stringify(found));
+    assert.deepEqual(
+      wrong.map((w) => [w.login, w.verdict]).sort(),
+      [["chatter", "other"], ["deku", "other"]],
+      "Deadlock / Just Chatting during the match: someone else's stream",
+    );
+    assert.ok(!found.some((f) => f.channel.login === "offline"), "not live then at all");
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("a saved link to a channel streaming another game is refused too", async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = lobbyFetch({ gql: "ok" });
+  try {
+    // Even one confirmed some other way: deku's channel was plainly on Deadlock.
+    const wrong: WrongGame[] = [];
+    const found = await findStreamers(ENV, LOBBY, "me", new Map([["q0", "deku"]]), new Set(["q0"]), wrong);
+    assert.ok(!found.some((f) => f.puuid === "q0"));
+    assert.deepEqual(wrong.find((w) => w.puuid === "q0"), { puuid: "q0", login: "deku", verdict: "other" });
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("without Twitch's game per VOD, a name match falls back to what the channel streams", async () => {
+  const real = globalThis.fetch;
+  try {
+    // The live stream is the VOD covering the match, so its game counts.
+    globalThis.fetch = lobbyFetch({ gql: "down", channelGame: "Deadlock" });
+    let found = await findStreamers(ENV, LOBBY, "me");
+    assert.deepEqual(found.map((f) => f.channel.login), ["tenzlike"], "live on VALORANT; the rest are on Deadlock");
+    globalThis.fetch = lobbyFetch({ gql: "down", channelGame: "VALORANT" });
+    found = await findStreamers(ENV, LOBBY, "me");
+    assert.deepEqual(found.map((f) => f.channel.login).sort(), ["chatter", "switcher", "tenzlike"], "deku is live on Deadlock right now");
+    globalThis.fetch = lobbyFetch({ gql: "down" });
+    found = await findStreamers(ENV, LOBBY, "me");
+    assert.deepEqual(found.map((f) => f.channel.login), ["tenzlike"], "no game known: a name alone isn't enough");
+  } finally {
+    globalThis.fetch = real;
+  }
 });

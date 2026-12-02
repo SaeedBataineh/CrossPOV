@@ -538,3 +538,63 @@ test("the website's fingerprinted build files are kept for a year, pages are not
   assert.equal(cacheBuildFiles("/", ok()).headers.get("cache-control"), "public, max-age=0, must-revalidate");
   assert.equal(cacheBuildFiles("/_next/static/x.js", new Response("", { status: 404 })).headers.get("cache-control"), null, "a missing file isn't kept");
 });
+
+test("a name-only link to a channel streaming another game isn't shown, saved, or kept", async () => {
+  const env = {
+    HENRIK_API_KEY: "test-key",
+    HENRIK_BASE: "https://upstream.test",
+    TWITCH_CLIENT_ID: "cid",
+    TWITCH_CLIENT_SECRET: "secret",
+    TWITCH_API_BASE: "https://api.test",
+    TWITCH_AUTH_BASE: "https://id.test",
+    TWITCH_GQL_BASE: "https://gql.test",
+    SCANNER_URL: "http://vps.test:8787",
+    SCANNER_KEY: SKEY,
+  };
+  const start = Date.parse("2026-11-24T19:00:00.000Z"); // SAMPLE's start
+  const run = async (game: string, link: { source: string }) => {
+    const scanner: Record<string, Record<string, unknown>> = {};
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const reply = (data: unknown) => Response.json({ data });
+      if (url.host === "upstream.test") return Response.json({ data: SAMPLE });
+      if (url.host === "vps.test:8787") {
+        scanner[url.pathname] = await openedRequest(init, url.pathname);
+        if (url.pathname === "/links/lookup") return sealedAnswer(init, { links: [{ puuid: "st", login: "streamer_two", userId: "5", kind: "main", ...link }] });
+        return sealedAnswer(init, url.pathname === "/links/forget" ? { removed: 1 } : { saved: 1 });
+      }
+      if (url.host === "id.test") return Response.json({ access_token: "tok", expires_in: 3600 });
+      if (url.host === "gql.test") return Response.json({ data: { v0: { game: { name: game }, moments: { edges: [] } } } });
+      if (url.pathname === "/helix/users") return reply([{ id: "5", login: "streamer_two", display_name: "streamer_two" }]);
+      if (url.pathname === "/helix/streams") return reply([{ id: "s5", user_id: "5", game_name: game, started_at: new Date(start - 3_600_000).toISOString() }]);
+      if (url.pathname === "/helix/videos")
+        return reply([{ id: "905", url: "https://www.twitch.tv/videos/905", created_at: new Date(start - 3_600_000).toISOString(), duration: "3h", type: "archive", stream_id: "s5" }]);
+      throw new Error("unexpected " + url);
+    }) as typeof fetch;
+    try {
+      const res = await handleApi(new Request(`https://crosspov.test/api/match/eu/${MATCH_ID}/streamers?me=me`), env);
+      return { status: res.status, body: (await res.json()) as { streamers: { channel: { login: string } }[] }, scanner };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+
+  // The reported case: a "deku" channel streaming Deadlock, saved for a player called deku.
+  const deadlock = await run("Deadlock", { source: "name" });
+  assert.equal(deadlock.status, 200);
+  assert.deepEqual(deadlock.body.streamers, [], "not shown as the player's stream");
+  assert.equal(deadlock.scanner["/links/save"], undefined, "not saved as theirs");
+  assert.deepEqual(deadlock.scanner["/links/forget"], { links: [{ puuid: "st", login: "streamer_two" }] }, "the wrong saved link is cleared");
+
+  // A link confirmed from the VOD's scoreboard is refused for this match but never forgotten.
+  const confirmed = await run("Deadlock", { source: "scoreboard" });
+  assert.deepEqual(confirmed.body.streamers, []);
+  assert.equal(confirmed.scanner["/links/forget"], undefined);
+
+  // The real thing: same name, streaming VALORANT.
+  const valorant = await run("VALORANT", { source: "name" });
+  assert.deepEqual(valorant.body.streamers.map((s) => s.channel.login), ["streamer_two"]);
+  assert.equal(valorant.scanner["/links/forget"], undefined);
+  assert.deepEqual((valorant.scanner["/links/save"]?.links as { login: string }[]).map((l) => l.login), ["streamer_two"]);
+});
