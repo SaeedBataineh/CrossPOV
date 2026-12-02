@@ -51,9 +51,14 @@ fn push(a: &mut Vec<String>, items: &[&str]) {
 }
 
 /// FFmpeg arguments for the proxy of `clip`: video only, every frame a keyframe.
-pub fn proxy_args(clip: &Path, out: &Path, enc: VideoEncoder) -> Vec<String> {
+/// `hw` decodes on the graphics card (D3D11; `-hwaccel auto` crashed FFmpeg 8.1 on HEVC clips).
+pub fn proxy_args(clip: &Path, out: &Path, enc: VideoEncoder, hw: bool) -> Vec<String> {
     let mut a = Vec::new();
-    push(&mut a, &["-hide_banner", "-loglevel", "error", "-y", "-hwaccel", "auto", "-i"]);
+    push(&mut a, &["-hide_banner", "-loglevel", "error", "-y"]);
+    if hw {
+        push(&mut a, &["-hwaccel", "d3d11va"]);
+    }
+    a.push("-i".into());
     a.push(clip.to_string_lossy().into_owned());
     let filter = format!("scale=-2:'min({HEIGHT},ih)',fps={FPS}");
     push(&mut a, &["-map", "0:v:0", "-an", "-sn", "-vf", &filter, "-c:v", enc.codec()]);
@@ -82,7 +87,8 @@ pub fn make(ff: &Path, enc: VideoEncoder, clip: &Path, dir: &Path, run: fn(&Path
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let part = out.with_extension("part.mp4");
-    if let Err(e) = run(ff, &proxy_args(clip, &part, enc)) {
+    // The graphics card's decoder first; once more on the CPU if that fails.
+    if let Err(e) = run(ff, &proxy_args(clip, &part, enc, true)).or_else(|_| run(ff, &proxy_args(clip, &part, enc, false))) {
         let _ = std::fs::remove_file(&part);
         return Err(format!("Couldn't make the scrub preview: {e}"));
     }
@@ -139,13 +145,15 @@ mod tests {
 
     #[test]
     fn every_frame_is_a_keyframe_and_there_is_no_sound() {
-        let a = proxy_args(Path::new("C:/clips/a.mp4"), Path::new("C:/cache/p.mp4"), VideoEncoder::Nvenc).join(" ");
+        let a = proxy_args(Path::new("C:/clips/a.mp4"), Path::new("C:/cache/p.mp4"), VideoEncoder::Nvenc, true).join(" ");
+        assert!(a.contains("-hwaccel d3d11va -i"), "{a}");
         assert!(a.contains("-g 1 -bf 0"), "{a}");
         assert!(a.contains("-an") && a.contains("-map 0:v:0"), "{a}");
         assert!(a.contains("-c:v h264_nvenc"), "{a}");
         assert!(a.contains("scale=-2:'min(1080,ih)',fps=30"), "{a}");
         assert!(a.ends_with("C:/cache/p.mp4"), "{a}");
-        let mf = proxy_args(Path::new("a.mp4"), Path::new("p.mp4"), VideoEncoder::Cpu).join(" ");
+        let mf = proxy_args(Path::new("a.mp4"), Path::new("p.mp4"), VideoEncoder::Cpu, false).join(" ");
+        assert!(!mf.contains("-hwaccel"), "{mf}");
         assert!(mf.contains("-g 1") && mf.contains("-b:v 16M"), "{mf}");
     }
 

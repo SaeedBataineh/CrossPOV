@@ -744,7 +744,8 @@ async fn scrub_proxy(app: AppHandle, state: State<'_, AppState>, path: String) -
         return Err("This clip is too long for a scrub preview.".into());
     }
     let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("scrub");
-    let out = tauri::async_runtime::spawn_blocking(move || proxy::make(&ff, enc, &clip, &dir, run_ffmpeg)).await.map_err(|e| e.to_string())??;
+    let made = tauri::async_runtime::spawn_blocking(move || proxy::make(&ff, enc, &clip, &dir, run_ffmpeg)).await.map_err(|e| e.to_string())?;
+    let out = made.inspect_err(|e| trail(&format!("scrub preview: {e}")))?;
     clipserve::url_for(out).ok_or_else(|| "The player's clip server isn't running.".to_string())
 }
 
