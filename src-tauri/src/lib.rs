@@ -22,6 +22,7 @@ mod procs;
 mod proxy;
 mod recorder;
 mod settings;
+mod start_menu;
 mod streamers;
 mod tools;
 mod updater;
@@ -1102,6 +1103,8 @@ pub fn run() {
                 updates: updates.clone(),
             });
             updates.spawn(&handle);
+            // Windows search shows "CrossPOV", not "CrossPOV.exe".
+            let _ = std::thread::Builder::new().name("start-menu".into()).spawn(start_menu::ensure_shortcut);
             watcher.spawn();
             streamer_worker.spawn();
             apply_hotkey(&handle, &hotkey);
