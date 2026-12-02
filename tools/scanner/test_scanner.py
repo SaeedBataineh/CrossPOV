@@ -1,8 +1,10 @@
 import io
 import os
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from email.utils import formatdate
 from unittest import mock
 
 from PIL import Image
@@ -25,7 +27,9 @@ def preview(path: str, noisy: bool = False) -> bytes:
     return out.getvalue()
 
 
-MODIFIED = "Mon, 30 Nov 2026 06:00:00 GMT"
+# A minute ago: the store keeps 6 hours of readings, so a fixed date made
+# this test fail from 6 hours after it was written.
+MODIFIED = formatdate(time.time() - 60, usegmt=True)
 
 
 class FakeResponse:
