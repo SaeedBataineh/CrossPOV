@@ -189,7 +189,8 @@ export default function Viewer({
   const r = match ? result(match, me) : null;
   const st = match && theirs ? streamers[match.id]?.players.find((p) => [p.channel.login, p.channel.displayName].some((n) => n.toLowerCase() === theirs.streamer?.toLowerCase())) : undefined;
   const streamerPlayer = st && match ? match.players.find((p) => p.puuid === st.puuid) : undefined;
-  const marks = shownClip ? fightMarks(shownClip, match, me?.puuid, st?.puuid, matches) : [];
+  // From the match when it's in the history, else the marks saved with the clip.
+  const marks = !shownClip ? [] : match && me ? fightMarks(shownClip, match, me.puuid, st?.puuid, matches) : (shownClip.marks ?? []);
   const vod = theirs ? vodLink(theirs) : null;
   const more = match ? clips.filter((c) => c.path !== mine?.path && c.path !== theirs?.path && matchOf(c, matches)?.id === match.id) : [];
 

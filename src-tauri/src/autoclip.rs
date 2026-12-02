@@ -226,6 +226,21 @@ pub fn round_at(m: &MatchSummary, start: u64, at: u64) -> Option<u32> {
     m.rounds.iter().filter(|r| r.start_ms.is_some_and(|s| s <= t)).map(|r| r.index + 1).max().or(Some(1))
 }
 
+/// Seconds into a clip where `me` got a kill or died, for the editor's kill
+/// marks (the same ones it works out from the match: see src/lib/pairs.ts).
+/// `end_ms`: when the clip ends on this PC's clock; `length`: its seconds.
+pub fn kill_marks(m: &MatchSummary, me: &str, zero: u64, end_ms: u64, length: f64) -> Vec<f64> {
+    let start = end_ms as f64 - length * 1000.0;
+    let mut marks: Vec<f64> = m.kills
+        .iter()
+        .filter(|k| k.killer == me || k.victim == me)
+        .map(|k| ((zero + k.at_ms) as f64 - start) / 1000.0)
+        .filter(|t| (0.0..=length).contains(t))
+        .collect();
+    marks.sort_by(f64::total_cmp);
+    marks
+}
+
 /// "3K", "4K", "ACE".
 pub fn kills_label(kills: u32) -> String {
     if kills >= 5 { "ACE".into() } else { format!("{kills}K") }
@@ -273,7 +288,7 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
             _ => "guessed: VALORANT's log didn't have this match",
         }
     ));
-    name_hotkey_clips(m, zero, &agent, clip_root, &existing);
+    name_hotkey_clips(m, zero, &me_id, &agent, clip_root, &existing);
 
     let mut made = Vec::new();
     let dir = session_dir(work);
@@ -284,7 +299,7 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
             if done {
                 continue;
             }
-            match clip_moment(m, &moment, &agent, &all, settings, clip_root, ffmpeg) {
+            match clip_moment(m, &moment, &me_id, &agent, &all, settings, clip_root, ffmpeg) {
                 Ok(clip) => {
                     crate::trail(&format!("auto-clip: Round {} {} on {}", moment.round, moment.label(), m.map));
                     made.push(clip);
@@ -304,7 +319,7 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
     made
 }
 
-fn clip_moment(m: &MatchSummary, moment: &Moment, agent: &str, pieces: &[Piece], settings: &Settings, clip_root: &Path, ffmpeg: &Path) -> Result<ClipInfo, String> {
+fn clip_moment(m: &MatchSummary, moment: &Moment, me: &str, agent: &str, pieces: &[Piece], settings: &Settings, clip_root: &Path, ffmpeg: &Path) -> Result<ClipInfo, String> {
     let mut zero = |p: &Path| start_of(ffmpeg, p);
     let list = cut_list(pieces, moment.start_ms, moment.end_ms, &mut zero).ok_or("not recorded (CrossPOV wasn't recording then)")?;
     // The times used, to check the clip lines up: the match's start, where
@@ -370,6 +385,7 @@ fn clip_moment(m: &MatchSummary, moment: &Moment, agent: &str, pieces: &[Piece],
         agent: Some(agent.to_string()),
         moment: moment.clutch.as_ref().map(|c| format!("{c} clutch")),
         kills: Some(moment.kills),
+        marks: m.clock_zero_ms.or_else(|| guess_zero(m)).map(|zero| kill_marks(m, me, zero, moment.end_ms, length)),
         ..ClipMeta::default()
     };
     clips::write_meta(clip_root, &out, &meta);
@@ -380,8 +396,9 @@ fn clip_moment(m: &MatchSummary, moment: &Moment, agent: &str, pieces: &[Piece],
     clips::info(clip_root, &out, ClipKind::Mine).ok_or_else(|| "the clip wasn't saved".into())
 }
 
-/// Your hotkey clips saved during the match get its map, your agent and the round.
-fn name_hotkey_clips(m: &MatchSummary, zero: u64, agent: &str, clip_root: &Path, existing: &[ClipInfo]) {
+/// Your hotkey clips saved during the match get its map, your agent, the
+/// round and your kill marks (like auto-clips).
+fn name_hotkey_clips(m: &MatchSummary, zero: u64, me: &str, agent: &str, clip_root: &Path, existing: &[ClipInfo]) {
     for c in existing.iter().filter(|c| c.kind == ClipKind::Mine && c.match_id.is_none() && c.made_ms.is_none()) {
         // A clip ends when it's saved: the moment is just before.
         let Some(round) = round_at(m, zero, c.created_ms.saturating_sub(5_000)) else { continue };
@@ -391,6 +408,9 @@ fn name_hotkey_clips(m: &MatchSummary, zero: u64, agent: &str, clip_root: &Path,
         meta.round = Some(round);
         meta.match_id = Some(m.id.clone());
         meta.agent = Some(agent.to_string());
+        if let Some(length) = c.duration_sec {
+            meta.marks = Some(kill_marks(m, me, zero, c.created_ms, length));
+        }
         clips::write_meta(clip_root, path, &meta);
     }
 }
@@ -512,6 +532,18 @@ mod tests {
 
     /// The real deathmatch in valolog.rs's tests: its 6 kills (49.9-99.6 s)
     /// are all in the clip made of them.
+    #[test]
+    fn kill_marks_are_your_kills_and_deaths_inside_the_clip() {
+        let mut m = game();
+        m.kills.push(MatchKill { round: 1, at_ms: 125_000, in_round_ms: 0, killer: "enemy".into(), victim: "me".into(), weapon: None });
+        m.kills.push(MatchKill { round: 1, at_ms: 126_000, in_round_ms: 0, killer: "enemy".into(), victim: "mate".into(), weapon: None });
+        let zero = 1_000_000;
+        // A 60 s clip ending 130 s into the match: kills at 120, 121, 130 and the death at 125.
+        let marks = kill_marks(&m, "me", zero, zero + 130_000, 60.0);
+        assert_eq!(marks, vec![50.0, 51.0, 55.0, 60.0]);
+        assert!(kill_marks(&m, "me", zero, zero + 10_000, 5.0).is_empty(), "nothing in the clip");
+    }
+
     #[test]
     fn a_multikill_clip_has_its_kills() {
         let zero = 1_795_988_886_659;
