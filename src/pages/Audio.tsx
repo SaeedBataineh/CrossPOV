@@ -11,7 +11,7 @@ const appName = (exe: string) => exe.replace(/\.exe$/i, "");
 const COLORS = ["#5865f2", "#1db954", "#f2c14e", "#53fc18", "#ff8a86", "#b48bff"];
 
 /** Shown in a panel header: changes save by themselves. */
-export function SaveBar({ d }: { d: Draft }) {
+function SaveBar({ d }: { d: Draft }) {
   return <SaveState d={d} />;
 }
 

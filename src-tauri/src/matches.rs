@@ -431,7 +431,6 @@ impl MatchWatcher {
 }
 
 /// The user's own player entry in a match. Used by streamer detection (step 4).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn find_me<'a>(m: &'a MatchSummary, riot_id: &str) -> Option<&'a MatchPlayer> {
     let (name, tag) = split_riot_id(riot_id)?;
     // Riot names can have accents and other non-English letters: compare them case-blind too.

@@ -96,7 +96,7 @@ export async function openClipFolder(): Promise<void> {
 
 // ---------- Recorder and clips ----------
 
-export type RecState = "starting" | "noFfmpeg" | "waiting" | "recording" | "error";
+type RecState = "starting" | "noFfmpeg" | "waiting" | "recording" | "error";
 
 export interface RecorderStatus {
   state: RecState;
@@ -145,7 +145,7 @@ export function shownMs(c: Pick<ClipInfo, "createdMs" | "madeMs">): number {
   return c.madeMs ?? c.createdMs;
 }
 
-export interface AudioApp {
+interface AudioApp {
   exe: string;
 }
 
@@ -359,7 +359,7 @@ export function findMe(m: MatchSummary, riotId: string): MatchPlayer | undefined
 
 // ---------- Streamers (step 4) ----------
 
-export type StreamerStatus = "working" | "clipped" | "noFights" | "noVod" | "subOnly" | "failed";
+type StreamerStatus = "working" | "clipped" | "noFights" | "noVod" | "subOnly" | "failed";
 
 export interface StreamerPlayer {
   puuid: string;
@@ -430,11 +430,6 @@ export async function lookupStreamers(match: MatchSummary, mePuuid?: string): Pr
   const body = (await res.json().catch(() => ({}))) as { streamers?: WebStreamer[]; error?: string };
   if (!res.ok || !body.streamers) throw new Error(body.error ?? `Server error (${res.status})`);
   return body.streamers;
-}
-
-/** How many times two players killed each other in a match. */
-export function fightsBetween(m: MatchSummary, a: string, b: string): number {
-  return m.kills.filter((k) => (k.killer === a && k.victim === b) || (k.killer === b && k.victim === a)).length;
 }
 
 // ---------- Auto-update ----------

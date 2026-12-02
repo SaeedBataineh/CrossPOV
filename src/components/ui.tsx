@@ -157,64 +157,6 @@ export function ToastView({ toast, onAct, onHold }: { toast: Toast | null; onAct
 
 const isTheirs = (c: ClipInfo) => c.kind === "theirs";
 
-export function clipTitle(c: ClipInfo): string {
-  if (isTheirs(c) && c.streamer) return `vs ${c.streamer}${c.round ? ` · R${c.round}` : ""}`;
-  return c.name.replace(/^Clip_/, "").replace(/_/g, " ");
-}
-
-export function clipMoment(c: ClipInfo): string {
-  return isTheirs(c) ? (c.moment ?? "Streamer clip").toLowerCase() : "hotkey clip";
-}
-
-/** "HH:MM" for today, otherwise "3 days ago". */
-export function clockOrAgo(ms: number): string {
-  const d = new Date(ms);
-  if (d.toDateString() === new Date().toDateString()) return d.toTimeString().slice(0, 5);
-  return timeAgo(ms);
-}
-
-/** Short time for narrow columns: "14:32" today, otherwise "Mon". */
-export function shortWhen(ms: number): string {
-  const d = new Date(ms);
-  if (d.toDateString() === new Date().toDateString()) return d.toTimeString().slice(0, 5);
-  return d.toLocaleDateString(undefined, { weekday: "short" });
-}
-
-export function ClipThumb({ clip, label, big }: { clip: ClipInfo; label?: string; big?: boolean }) {
-  const src = thumbSrc(clip.thumb);
-  return (
-    <div className={isTheirs(clip) ? "thumb theirs" : "thumb"}>
-      {src ? (
-        <img src={src} alt="" loading="lazy" decoding="async" />
-      ) : (
-        <Play size={big ? 32 : 22} weight="fill" aria-hidden />
-      )}
-      <span className="tag" style={big ? { fontSize: 10 } : undefined}>{label ?? (isTheirs(clip) ? "THEM" : "YOU")}</span>
-      {clip.durationSec != null && <span className="len">{formatDuration(clip.durationSec)}</span>}
-    </div>
-  );
-}
-
-export function ClipCard({ clip, selected, onSelect, onOpen }: { clip: ClipInfo; selected?: boolean; onSelect?: () => void; onOpen?: () => void }) {
-  return (
-    <button
-      type="button"
-      className={isTheirs(clip) ? "clip-card theirs" : "clip-card"}
-      aria-pressed={selected}
-      onClick={onSelect}
-      onDoubleClick={onOpen}
-      title={onOpen ? "Double-click to play" : undefined}
-    >
-      <ClipThumb clip={clip} />
-      <span className="meta">
-        <b className="ellipsis">{clipTitle(clip)}</b>
-        <span className="what">{clipMoment(clip)}</span>
-        <span className="where"><span className="ellipsis">{[clip.map, clockOrAgo(shownMs(clip))].filter(Boolean).join(" · ")}</span><span>{formatSize(clip.sizeBytes)}</span></span>
-      </span>
-    </button>
-  );
-}
-
 // ---------- Gallery ----------
 
 /** "21:14" today, otherwise "Mon 21:14" (this week) or "24 Nov 21:14". */

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { CaretDown, Check } from "@phosphor-icons/react";
 
-export interface Option<T> {
+interface Option<T> {
   value: T;
   label: string;
   /** A logo or icon before the label. */

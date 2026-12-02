@@ -22,7 +22,7 @@ function useLatestVersion() {
 type Platform = "twitch" | "youtube" | "kick";
 
 /** The platforms' own marks, used only to say where streamer clips come from. */
-export function PlatformLogo({ name, size = 22 }: { name: Platform; size?: number }) {
+function PlatformLogo({ name, size = 22 }: { name: Platform; size?: number }) {
   const label = { twitch: "Twitch", youtube: "YouTube", kick: "Kick" }[name];
   if (name === "twitch") {
     return (

@@ -1,9 +1,5 @@
 import type { MatchPlayer, MatchStreamers, MatchSummary, StreamerPlayer } from "./backend";
 
-export const matchEndMs = (m: MatchSummary) => Date.parse(m.startedAt) + (m.lengthMs || 0);
-
-export const isToday = (ms: number) => new Date(ms).toDateString() === new Date().toDateString();
-
 /** "W" / "L" / "D" and the score from the user's side, or null if we don't know their team. */
 export function result(m: MatchSummary, me?: MatchPlayer): { letter: "W" | "L" | "D"; score: string } | null {
   const mine = m.teams.find((t) => t.id === me?.team);
@@ -16,7 +12,7 @@ export const resultColor = (letter?: string) => (letter === "W" ? "var(--win)" :
 
 /** Text and colour class for one streamer's progress. */
 /** "under a minute left", "about 3 min left", "about 1 h 20 min left". */
-export function timeLeft(sec: number): string {
+function timeLeft(sec: number): string {
   if (sec < 60) return "under a minute left";
   const min = Math.round(sec / 60);
   return min < 60 ? `about ${min} min left` : `about ${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""} left`;

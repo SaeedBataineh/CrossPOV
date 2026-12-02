@@ -2,9 +2,9 @@
 export type Resolution = "native" | "1440p" | "1080p" | "720p";
 export type Quality = "low" | "medium" | "high" | "max";
 export type Encoder = "auto" | "nvenc" | "amf" | "qsv" | "cpu";
-export type Container = "mp4" | "mkv";
-export type DownloadQuality = "source" | "1080p" | "720p";
-export type AudioMode = "game" | "desktop";
+type Container = "mp4" | "mkv";
+type DownloadQuality = "source" | "1080p" | "720p";
+type AudioMode = "game" | "desktop";
 
 /** An extra app whose sound goes into clips, e.g. Discord. */
 export interface AppAudio {
@@ -23,7 +23,7 @@ export const REGIONS = [
 ] as const;
 
 /** A game you added: its program file name and what to call it. */
-export interface CustomGame {
+interface CustomGame {
   exe: string;
   name: string;
 }

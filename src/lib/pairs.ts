@@ -76,7 +76,7 @@ export function findPairs(clips: ClipInfo[], matches: MatchSummary[]): Pair[] {
 export const pairsWith = (c: ClipInfo, pairs: Pair[]) => pairs.filter((p) => p.mine.path === c.path || p.theirs.path === c.path);
 
 /** "1h2m3s" for a Twitch link's ?t= */
-export function twitchTime(sec: number): string {
+function twitchTime(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
   return `${Math.floor(s / 3600)}h${Math.floor((s % 3600) / 60)}m${s % 60}s`;
 }
