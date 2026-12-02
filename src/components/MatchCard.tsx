@@ -41,6 +41,8 @@ interface Fight {
   killed: boolean;
   died: boolean;
   status: Live;
+  /** A teammate's POV of your clutch: "Your 1v3 clutch". */
+  clutch?: string;
 }
 
 /** Which matches and cards the Home tabs show. */
@@ -156,6 +158,20 @@ export function MatchCard({
       }
     }
   }
+  // Teammates streaming: their POV of your clutches, once downloaded.
+  if (me) {
+    for (const p of liveList.filter((x) => x.team === me.team)) {
+      const l = live.get(p.puuid)!;
+      for (const c of clips) {
+        if (c.kind !== "theirs" || c.matchId !== match.id || c.round == null || !/clutch$/i.test(c.moment ?? "")) continue;
+        if (![l.login, l.name].some((n) => n.toLowerCase() === c.streamer?.toLowerCase())) continue;
+        if (!fights.some((f) => f.round === c.round! - 1 && f.login === l.login)) {
+          fights.push({ round: c.round - 1, login: l.login, name: l.name, killed: false, died: false, status: l, clutch: c.moment! });
+        }
+      }
+    }
+    fights.sort((a, b) => a.round - b.round);
+  }
   const fightRounds = new Set(fights.map((f) => f.round));
   const clipFor = (f: Fight) =>
     clips.find(
@@ -166,7 +182,7 @@ export function MatchCard({
         [f.login, f.name].some((n) => n.toLowerCase() === c.streamer?.toLowerCase()),
     );
   const pairOf = (c: ClipInfo) => pairs.find((p) => p.theirs.path === c.path || p.mine.path === c.path);
-  const what = (f: Fight) => (f.killed && f.died ? "traded kills" : f.killed ? "you killed them" : "they killed you");
+  const what = (f: Fight) => (f.clutch ? f.clutch.toLowerCase() : f.killed && f.died ? "traded kills" : f.killed ? "you killed them" : "they killed you");
 
   const [open, setOpen] = useState(false);
   // Details render on first open and stay mounted, so closing can animate too.

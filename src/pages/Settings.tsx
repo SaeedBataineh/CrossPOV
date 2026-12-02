@@ -235,7 +235,7 @@ function GeneralSettings({ settings, onSaved, section }: { settings: S; onSaved:
     }
   }
 
-  const nothingToClip = draft.streamerAuto && !draft.clipKilledYou && !draft.clipYouKilled && !draft.clipWholeRound;
+  const nothingToClip = draft.streamerAuto && !draft.clipKilledYou && !draft.clipYouKilled && !draft.clipWholeRound && !draft.clipTeamClutches;
 
   return (
     <>
@@ -351,7 +351,17 @@ function GeneralSettings({ settings, onSaved, section }: { settings: S; onSaved:
             </Row>
           )}
           {draft.autoClip && (
-            <p className="note">While you play, CrossPOV also keeps the match on disk (about {Math.round(estimateClipMb({ ...draft, bufferSeconds: 60 }) * 30 / 1000)} GB for 30 minutes at your quality setting), cuts your multikills out once the match's data is in, then deletes the rest. Needs your Riot ID in Matches, and about {Math.round(((targetMbps(draft) * 1000 + 320) / 8 * 2700 + 2e6) / 1e6)} GB free to start.</p>
+            <Row label="Clutches" help="last alive vs 2 or more, or 2 of you vs 4 or 5">
+              <Toggle label="Clutches" checked={draft.autoClipClutches} onChange={(v) => set("autoClipClutches", v)} />
+            </Row>
+          )}
+          {((draft.autoClip && draft.autoClipClutches) || draft.clipTeamClutches) && (
+            <Row label="Only clutches you win" help="yours and teammates' POVs">
+              <Toggle label="Only clutches you win" checked={draft.clutchWonOnly} onChange={(v) => set("clutchWonOnly", v)} />
+            </Row>
+          )}
+          {draft.autoClip && (
+            <p className="note">While you play, CrossPOV also keeps the match on disk (about {Math.round(estimateClipMb({ ...draft, bufferSeconds: 60 }) * 30 / 1000)} GB for 30 minutes at your quality setting), cuts your multikills{draft.autoClipClutches ? " and clutches" : ""} out once the match's data is in, then deletes the rest. Needs your Riot ID in Matches, and about {Math.round(((targetMbps(draft) * 1000 + 320) / 8 * 2700 + 2e6) / 1e6)} GB free to start.</p>
           )}
         </Panel>
         </>
@@ -363,6 +373,7 @@ function GeneralSettings({ settings, onSaved, section }: { settings: S; onSaved:
           <Row label="Auto-clip streamers" help="in your matches"><Toggle label="Auto-clip streamers" checked={draft.streamerAuto} onChange={(v) => set("streamerAuto", v)} /></Row>
           <Row label="When they killed you" help="turn off to skip every clip where the streamer killed you"><Toggle label="When they killed you" checked={draft.clipKilledYou} onChange={(v) => set("clipKilledYou", v)} /></Row>
           <Row label="When you killed them" help="their POV of your kill"><Toggle label="When you killed them" checked={draft.clipYouKilled} onChange={(v) => set("clipYouKilled", v)} /></Row>
+          <Row label="Teammates in your clutches" help="their POV of the rounds you clutch (see Auto-clips for won only)"><Toggle label="Teammates in your clutches" checked={draft.clipTeamClutches} onChange={(v) => set("clipTeamClutches", v)} /></Row>
           <Row label="Whole rounds" help="the full round instead of the fight"><Toggle label="Whole rounds" checked={draft.clipWholeRound} onChange={(v) => set("clipWholeRound", v)} /></Row>
           {nothingToClip && <p className="note warn">Everything above is off, so no streamer clips will be downloaded.</p>}
         </Panel>

@@ -58,6 +58,10 @@ export interface Settings {
   /** VALORANT: clip your multikills by themselves after each match, for these kill counts in a round (5 = ace). */
   autoClip: boolean;
   autoClipKills: number[];
+  /** VALORANT: also clip your clutches (last alive vs 2+, or one of two alive vs 4 or 5). */
+  autoClipClutches: boolean;
+  /** Clutches (yours and teammates' POVs): only rounds your team won. */
+  clutchWonOnly: boolean;
   // Audio
   audioMode: AudioMode;
   gameAudio: boolean;
@@ -73,6 +77,8 @@ export interface Settings {
   clipKilledYou: boolean;
   clipYouKilled: boolean;
   clipWholeRound: boolean;
+  /** Teammates streaming on Twitch: their POV of your clutches. */
+  clipTeamClutches: boolean;
   secondsBefore: number;
   secondsAfter: number;
   downloadQuality: DownloadQuality;
@@ -111,6 +117,8 @@ export const DEFAULT_SETTINGS: Settings = {
   clipSound: true,
   autoClip: true,
   autoClipKills: [3, 4, 5],
+  autoClipClutches: true,
+  clutchWonOnly: true,
   audioMode: "game",
   gameAudio: true,
   gameVolume: 100,
@@ -124,6 +132,7 @@ export const DEFAULT_SETTINGS: Settings = {
   clipKilledYou: true,
   clipYouKilled: true,
   clipWholeRound: false,
+  clipTeamClutches: true,
   secondsBefore: 60,
   secondsAfter: 60,
   downloadQuality: "source",

@@ -176,9 +176,9 @@ export function cardTitle(c: ClipInfo): string {
   const own = customTitle(c.path);
   if (own) return own;
   if (!isTheirs(c)) {
-    // After the match: "Ascent · Jett · Round 7 · 3K".
     if (c.map && c.round != null) {
-      return [c.map, c.agent, `Round ${c.round}`, c.kills ? killsLabel(c.kills) : null].filter(Boolean).join(" · ") + (c.madeMs ? " · cut" : "");
+      // An auto-clipped clutch: "Ascent · Jett · Round 7 · 1v3 clutch · 3K".
+      return [c.map, c.agent, `Round ${c.round}`, c.moment, c.kills && c.kills >= 2 ? killsLabel(c.kills) : null].filter(Boolean).join(" · ") + (c.madeMs ? " · cut" : "");
     }
     return `${c.map ?? c.game ?? "Clip"} · ${clockLabel(shownMs(c))}${c.madeMs ? " · cut" : ""}`;
   }

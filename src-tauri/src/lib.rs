@@ -9,6 +9,7 @@ mod audio;
 mod autoclip;
 mod clipserve;
 mod clips;
+mod clutch;
 mod edit;
 mod fastvod;
 mod ffmpeg;

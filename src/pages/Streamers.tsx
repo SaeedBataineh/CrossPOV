@@ -61,7 +61,7 @@ export default function Streamers({
     .sort((a, b) => Date.parse(b.match?.startedAt ?? "") - Date.parse(a.match?.startedAt ?? ""));
 
 
-  const nothingToClip = !settings.clipKilledYou && !settings.clipYouKilled && !settings.clipWholeRound;
+  const nothingToClip = !settings.clipKilledYou && !settings.clipYouKilled && !settings.clipWholeRound && !settings.clipTeamClutches;
 
   /** The first saved clip of this streamer from this match. */
   const firstClip = (matchId: string, names: string[]) =>
