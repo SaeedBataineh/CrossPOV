@@ -1,46 +1,11 @@
-import { useEffect, useState } from "react";
 import { ArrowUpRight } from "@phosphor-icons/react";
 import type { Page } from "../components/Sidebar";
 import { Avatar, Notice } from "../components/ui";
-import { findMe, isDesktop, linkedChannels, removeLinkedChannel, type ClipInfo, type LinkedChannel } from "../lib/backend";
+import { findMe, isDesktop, type ClipInfo } from "../lib/backend";
 import { allStreamers, progress, streamerLabel } from "../lib/matchInfo";
 import type { Settings } from "../lib/settings";
 import { matchTimeAgo, type useMatches } from "../lib/useMatches";
 import type { useRecorder } from "../lib/useRecorder";
-
-/** Channels the user linked to players by hand. Stored on this PC only. */
-function LinkedChannels({ notify }: { notify: (text: string, tone: "good" | "bad" | "info") => void }) {
-  const [links, setLinks] = useState<LinkedChannel[] | null>(null);
-  useEffect(() => {
-    linkedChannels().then(setLinks, () => setLinks([]));
-  }, []);
-  async function remove(l: LinkedChannel) {
-    try {
-      await removeLinkedChannel(l.puuid);
-      setLinks((all) => (all ?? []).filter((x) => x.puuid !== l.puuid));
-    } catch (err) {
-      notify(String(err), "bad");
-    }
-  }
-  if (!links?.length) return null;
-  return (
-    <section className="stack" style={{ gap: 12 }} aria-label="Channels you linked">
-      <h2 className="section-title">Channels you linked <span>kept on this PC only</span></h2>
-      <div className="list boxed">
-        {links.map((l) => (
-          <div key={l.puuid} className="list-row link-row" title={`Open ${l.login} on Twitch`}>
-            <Avatar agent={l.label.split(" · ").pop()} size={36} />
-            <span className="grow stack" style={{ gap: 2 }}>
-              <a className="stretch" href={`https://www.twitch.tv/${l.login}`} target="_blank" rel="noreferrer"><b>{l.login}</b><ArrowUpRight size={13} weight="bold" className="out" aria-hidden /></a>
-              <span className="muted small">{l.label}{l.seen ? ` · found again ${l.seen}×` : ""}</span>
-            </span>
-            <button type="button" className="btn quiet" onClick={() => void remove(l)}>Forget</button>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
 
 export default function Streamers({
   settings,
@@ -125,8 +90,6 @@ export default function Streamers({
           </span>
         </div>
       )}
-
-      <LinkedChannels notify={recorder.notify} />
     </section>
   );
 }
