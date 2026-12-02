@@ -219,6 +219,20 @@ export async function clipVideoSrc(path: string): Promise<string | null> {
   return src.startsWith("http://127.0.0.1:") ? src : convertFileSrc(src);
 }
 
+/**
+ * A link to the clip's scrub proxy (a small copy where every frame is a
+ * keyframe, which the player shows while you drag), made on first use.
+ * Null where there's none (website, MKV, or it couldn't be made).
+ */
+export async function scrubProxy(path: string): Promise<string | null> {
+  if (!isDesktop || !/\.mp4$/i.test(path)) return null;
+  try {
+    return await tauriInvoke<string>("scrub_proxy", { path });
+  } catch {
+    return null;
+  }
+}
+
 /** A short report about what the app is doing, for problem reports. */
 export async function diagnostics(): Promise<string> {
   if (!isDesktop) return `CrossPOV website demo\n${navigator.userAgent}`;

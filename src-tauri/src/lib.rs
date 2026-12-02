@@ -18,6 +18,7 @@ mod matches;
 mod net;
 mod obs;
 mod procs;
+mod proxy;
 mod recorder;
 mod settings;
 mod streamers;
@@ -730,6 +731,20 @@ fn play_clip_in_app(app: AppHandle, state: State<'_, AppState>, path: String) ->
     Ok(clip.to_string_lossy().into_owned())
 }
 
+/// A small copy of a clip where every frame is a keyframe, for smooth
+/// scrubbing in the player (see proxy.rs). Made once, a few seconds; returns
+/// a link the player can load it from.
+#[tauri::command]
+async fn scrub_proxy(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<String, String> {
+    let (_root, clip, info, ff, enc) = edit_inputs(&app, &state, &path)?;
+    if info.duration_sec.is_some_and(|d| d > proxy::MAX_SECONDS) {
+        return Err("This clip is too long for a scrub preview.".into());
+    }
+    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("scrub");
+    let out = tauri::async_runtime::spawn_blocking(move || proxy::make(&ff, enc, &clip, &dir, run_ffmpeg)).await.map_err(|e| e.to_string())??;
+    clipserve::url_for(out).ok_or_else(|| "The player's clip server isn't running.".to_string())
+}
+
 #[tauri::command]
 fn reveal_clip(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<(), String> {
     let clip = clips::validate(&clip_folder(&app, &state.get()), &path)?;
@@ -1100,6 +1115,7 @@ pub fn run() {
             sync_streamer_clips,
             open_clip,
             play_clip_in_app,
+            scrub_proxy,
             reveal_clip,
             list_audio_apps,
             list_mic_devices,
