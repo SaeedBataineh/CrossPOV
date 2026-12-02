@@ -17,7 +17,7 @@ export function clockZero(m: MatchSummary): number {
 }
 
 /** Real time (ms) a clip starts and ends, if we can tell. */
-export function clipSpan(c: ClipInfo, matches: MatchSummary[]): [number, number] | null {
+function clipSpan(c: ClipInfo, matches: MatchSummary[]): [number, number] | null {
   const len = (c.durationSec ?? 0) * 1000;
   if (c.kind === "mine") return len ? [c.createdMs - len, c.createdMs] : null;
   const m = c.matchId ? matches.find((x) => x.id === c.matchId) : undefined;
@@ -76,7 +76,7 @@ export function findPairs(clips: ClipInfo[], matches: MatchSummary[]): Pair[] {
 export const pairsWith = (c: ClipInfo, pairs: Pair[]) => pairs.filter((p) => p.mine.path === c.path || p.theirs.path === c.path);
 
 /** "1h2m3s" for a Twitch link's ?t= */
-export function twitchTime(sec: number): string {
+function twitchTime(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
   return `${Math.floor(s / 3600)}h${Math.floor((s % 3600) / 60)}m${s % 60}s`;
 }

@@ -77,11 +77,3 @@ export function matchTimeAgo(iso: string, now = Date.now()): string {
   const d = Math.round(h / 24);
   return d === 1 ? "yesterday" : `${d} days ago`;
 }
-
-/** "13–9 Win" from the user's point of view, or the plain score. */
-export function scoreLine(m: MatchSummary, myTeam?: string): string {
-  const mine = m.teams.find((t) => t.id === myTeam);
-  const other = m.teams.find((t) => t.id !== myTeam);
-  if (mine && other) return `${mine.roundsWon}–${other.roundsWon} ${mine.won ? "Win" : other.won ? "Loss" : "Draw"}`;
-  return m.teams.map((t) => t.roundsWon).join("–");
-}
