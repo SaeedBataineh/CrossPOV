@@ -105,7 +105,7 @@ export interface RecorderStatus {
   audioWarning: string | null;
   hotkeyError: string | null;
   /** The game being recorded, and how it was found. */
-  game?: { exe: string; name: string; found: "known" | "yours" | "fullscreen" } | null;
+  game?: { exe: string; name: string; found: "known" | "yours" | "fullscreen" | "browser" } | null;
 }
 
 export interface ClipInfo {
