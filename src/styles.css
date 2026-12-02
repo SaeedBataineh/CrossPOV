@@ -1130,3 +1130,23 @@ button, a, [role="tab"] { -webkit-tap-highlight-color: transparent; touch-action
 .video-box .scrub-proxy, .side-by-side .scrub-proxy { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; pointer-events: none; visibility: hidden; }
 .side-by-side .scrub-proxy { display: none; }
 .video-box .scrub-proxy.on { visibility: visible; }
+/* ---------- Clip page: everything fits one screen ----------
+   The page is as tall as the window. The video shrinks (a 16:9 frame as big as
+   fits both the width and the height left over) so the controls, timeline and
+   Copy for Discord stay on screen. Below 1051px the sidebar stacks under the
+   player, so the page scrolls as before. If the window is very short the
+   video stops at 180px and the page scrolls rather than hiding anything. */
+@media (min-width: 1051px) {
+  .main:has(> .page-enter > .viewer) { flex: 1 1 0; padding-bottom: 20px; }
+  .main > .page-enter:has(> .viewer) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  .page-enter > .viewer { flex: 1 1 auto; min-height: 0; gap: 14px; }
+  .page-enter > .viewer > .viewer-head { flex: none; }
+  .page-enter > .viewer > .viewer-body { flex: 1 1 auto; min-height: 0; }
+  .viewer-body > .viewer-main { min-height: 0; }
+  .viewer-main > * { flex: none; }
+  .viewer-main > .player-wrap { flex: 1 1 auto; min-height: 0; }
+  .viewer-body > .viewer-side { min-height: 0; overflow-y: auto; }
+  .player-wrap > .video-stage { flex: 1 1 0; min-height: 180px; container-type: size; display: grid; place-items: center; }
+}
+.player-wrap:fullscreen > .video-stage { flex: 1 1 0; min-height: 0; container-type: size; display: grid; place-items: center; }
+.player-wrap > .video-stage > .video-box { width: min(100%, 100cqh * 16 / 9); aspect-ratio: 16 / 9; }

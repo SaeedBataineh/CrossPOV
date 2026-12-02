@@ -326,18 +326,20 @@ export default function Viewer({
               ) : src ? (
                 <>
                 <div className="player-wrap" ref={box}>
-                  <div className="video-box">
-                    <span className={shownClip.kind === "theirs" ? "tag them" : "tag you"}>{shownClip.kind === "theirs" ? `THEIR VIEW · ${shownClip.streamer ?? ""}` : "YOUR VIEW"}</span>
-                    <video
-                      ref={video}
-                      key={shownClip.path}
-                      src={src}
-                      autoPlay
-                      playsInline
-                      onClick={() => (video.current?.paused ? void video.current.play() : video.current?.pause())}
-                    >
-                      <track kind="captions" />
-                    </video>
+                  <div className="video-stage">
+                    <div className="video-box">
+                      <span className={shownClip.kind === "theirs" ? "tag them" : "tag you"}>{shownClip.kind === "theirs" ? `THEIR VIEW · ${shownClip.streamer ?? ""}` : "YOUR VIEW"}</span>
+                      <video
+                        ref={video}
+                        key={shownClip.path}
+                        src={src}
+                        autoPlay
+                        playsInline
+                        onClick={() => (video.current?.paused ? void video.current.play() : video.current?.pause())}
+                      >
+                        <track kind="captions" />
+                      </video>
+                    </div>
                   </div>
                   <PlayerControls
                     key={shownClip.path}
