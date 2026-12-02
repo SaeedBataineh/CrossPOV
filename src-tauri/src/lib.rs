@@ -717,6 +717,22 @@ async fn save_frame(app: AppHandle, state: State<'_, AppState>, path: String, at
     Ok(out.to_string_lossy().into_owned())
 }
 
+/// Opens a web link (a streamer's Twitch channel, etc.) in the default
+/// browser. Links inside the window can't open new windows, so the app routes
+/// them here. Only https links to a few known sites are allowed.
+#[tauri::command]
+fn open_link(app: AppHandle, url: String) -> Result<(), String> {
+    const HOSTS: [&str; 4] = ["twitch.tv", "kick.com", "youtube.com", "crosspov.com"];
+    let parsed = tauri::Url::parse(&url).map_err(|_| "Not a valid link.".to_string())?;
+    let host = parsed.host_str().unwrap_or_default();
+    let allowed = parsed.scheme() == "https"
+        && HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{h}")));
+    if !allowed {
+        return Err("That link can't be opened from CrossPOV.".into());
+    }
+    app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn open_clip(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<(), String> {
     let clip = clips::validate(&clip_folder(&app, &state.get()), &path)?;
@@ -1112,6 +1128,7 @@ pub fn run() {
             save_frame,
             default_clip_folder,
             open_clip_folder,
+            open_link,
             recorder_status,
             diagnostics,
             save_clip_now,

@@ -1,6 +1,6 @@
 import { lazy, StrictMode, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { isDesktop, onWindowAwake } from "./lib/backend";
+import { isDesktop, onWindowAwake, openLink } from "./lib/backend";
 
 // The app (and its styles and fonts) loads only where it's shown, so the
 // website's homepage doesn't download it.
@@ -28,6 +28,17 @@ function Root() {
   if (path.startsWith("/demo")) return <App />;
   if (path === "/privacy") return <Privacy />;
   return <Landing />;
+}
+
+// Web links (a streamer's Twitch, etc.) open in the default browser. The
+// desktop window ignores target="_blank", so without this they do nothing.
+if (isDesktop) {
+  document.addEventListener("click", (e) => {
+    const a = (e.target as HTMLElement | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+    if (!a || !/^https?:\/\//i.test(a.href) || a.origin === window.location.origin) return;
+    e.preventDefault();
+    openLink(a.href).catch((err) => console.error("could not open link", err));
+  });
 }
 
 // No browser right-click menu (Back, Reload, Inspect...) in the desktop app.
