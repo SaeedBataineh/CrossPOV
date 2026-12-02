@@ -334,9 +334,10 @@ export async function matchesStatus(): Promise<MatchesStatus> {
   return isDesktop ? tauriInvoke<MatchesStatus>("matches_status") : { lastCheckMs: Date.now() - 120_000, error: null, configured: true };
 }
 
-export async function checkMatchesNow(): Promise<MatchSummary> {
+/** The latest match, or null when it's a deathmatch (skipped). */
+export async function checkMatchesNow(): Promise<MatchSummary | null> {
   if (!isDesktop) return (await demo()).demoMatches()[0];
-  return tauriInvoke<MatchSummary>("check_matches_now");
+  return tauriInvoke<MatchSummary | null>("check_matches_now");
 }
 
 export const onMatchFound = (cb: (m: MatchSummary) => void) => listen("match-found", cb);

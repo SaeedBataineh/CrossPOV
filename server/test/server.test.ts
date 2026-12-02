@@ -97,8 +97,18 @@ test("latest-match calls HenrikDev with the key and returns a summary", async ()
   assert.equal(r.status, 200);
   assert.equal((r.body.match as { id: string }).id, MATCH_ID);
   assert.equal(r.calls.length, 1);
-  assert.equal(r.calls[0].url, "https://upstream.test/valorant/v4/matches/eu/pc/Some%20Player/EUW?size=1");
+  assert.equal(r.calls[0].url, "https://upstream.test/valorant/v4/matches/eu/pc/Some%20Player/EUW?size=3");
   assert.equal(r.calls[0].auth, "test-key");
+});
+
+test("latest-match skips deathmatches played after a real match", async () => {
+  const dm = (id: string, queue: { id: string; name: string }) => ({ ...SAMPLE, metadata: { ...SAMPLE.metadata, match_id: id, queue } });
+  const data = [dm("dm-1", { id: "deathmatch", name: "Deathmatch" }), dm("tdm-1", { id: "hurm", name: "Team Deathmatch" }), SAMPLE];
+  const r = await call("/api/latest-match?region=eu&name=a&tag=b", () => Response.json({ status: 200, data }));
+  assert.equal((r.body.match as { id: string }).id, MATCH_ID);
+  const only = await call("/api/latest-match?region=eu&name=c&tag=d", () => Response.json({ status: 200, data: [data[0]] }));
+  assert.equal(only.status, 200, "all deathmatches: the newest comes back and the app skips it");
+  assert.equal((only.body.match as { mode: string }).mode, "Deathmatch");
 });
 
 test("latest-match explains bad input and upstream problems", async () => {

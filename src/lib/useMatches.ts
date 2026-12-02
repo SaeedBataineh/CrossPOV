@@ -50,7 +50,8 @@ export function useMatches() {
     setChecking(true);
     try {
       const m = await checkMatchesNow();
-      setMatches((prev) => (prev.some((p) => p.id === m.id) ? prev : [m, ...prev]));
+      // null: the latest was a deathmatch, which isn't checked for.
+      if (m) setMatches((prev) => (prev.some((p) => p.id === m.id) ? prev : [m, ...prev]));
     } catch {
       // The backend also reports the error through matches-status.
     } finally {
