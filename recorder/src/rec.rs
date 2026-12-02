@@ -97,6 +97,8 @@ pub struct Recorder {
     capture: Option<Capture>,
     /// Frames rendered when the replay buffer started (see `lag_sec`).
     render_base: u32,
+    /// Frames rendered when the session recording started (see `session_lag_sec`).
+    session_base: u32,
 }
 
 fn c(s: &str) -> CString {
@@ -164,6 +166,7 @@ impl Recorder {
                 profile: None,
                 capture: None,
                 render_base: 0,
+                session_base: 0,
             };
             me.reset_video(320, 180, 320, 180, 5)?;
             (me.o.obs_load_all_modules)();
@@ -205,7 +208,7 @@ impl Recorder {
             }
             "save" => self.save().map(|p| json!({ "path": p })),
             "stats" => Ok(json!({ "text": self.stats() })),
-            "running" => Ok(json!({ "running": self.running(), "lag_sec": self.lag_sec() })),
+            "running" => Ok(json!({ "running": self.running(), "lag_sec": self.lag_sec(), "session_lag_sec": self.session_lag_sec() })),
             "restart_buffer" => self.start_replay().map(|_| json!({})),
             "show_game" => {
                 if let Some(item) = self.game_item {
@@ -476,7 +479,11 @@ impl Recorder {
             "rate_control": "VBR", "bitrate": p.kbps, "max_bitrate": p.kbps * 3 / 2, "keyint_sec": 2,
             // p4: close to p5's picture at these bitrates, with room left on
             // the encoder for another app (a Discord stream) before it falls behind.
-            "preset2": if p.light { "p2" } else { "p4" }, "tune": "hq", "multipass": "disabled", "bf": if p.light { 0 } else { 2 }
+            // OBS 31+'s NVENC reads "preset" ("preset2" was the old name, and
+            // left it on its default p5) and turns lookahead on by default,
+            // which costs the encoder more at high frame rates.
+            "preset": if p.light { "p2" } else { "p4" }, "tune": "hq", "multipass": "disabled", "bf": if p.light { 0 } else { 2 },
+            "lookahead": false
         }));
         let aac = self.data(&json!({ "bitrate": 160 }));
         let rb = self.data(&json!({
@@ -556,7 +563,12 @@ impl Recorder {
     /// Starts the session recording, if there is one (not being able to doesn't stop clips).
     fn start_session(&mut self) {
         // SAFETY: our session output.
-        if !self.session.is_null() && !unsafe { (self.o.obs_output_active)(self.session) } && !unsafe { (self.o.obs_output_start)(self.session) } {
+        if self.session.is_null() || unsafe { (self.o.obs_output_active)(self.session) } {
+            return;
+        }
+        // SAFETY: a plain counter.
+        self.session_base = unsafe { (self.o.obs_get_total_frames)() };
+        if !unsafe { (self.o.obs_output_start)(self.session) } {
             println!("recorder: the session recording didn't start: {}", text(unsafe { (self.o.obs_output_get_last_error)(self.session) }));
         }
     }
@@ -659,6 +671,19 @@ impl Recorder {
         lag_from(rendered, encoded, fps)
     }
 
+    /// The same for the session recording: seconds of frames rendered since
+    /// it started that it hasn't been handed yet (it can fall many minutes
+    /// behind while the replay buffer keeps up). 0 when it isn't running.
+    fn session_lag_sec(&self) -> f64 {
+        let fps = self.capture.as_ref().map_or(0, |c| c.fps);
+        // SAFETY: our session output and plain counters.
+        if self.session.is_null() || fps == 0 || !unsafe { (self.o.obs_output_active)(self.session) } {
+            return 0.0;
+        }
+        let (rendered, written) = unsafe { ((self.o.obs_get_total_frames)().wrapping_sub(self.session_base), (self.o.obs_output_get_total_frames)(self.session).max(0) as u32) };
+        lag_from(rendered, written, fps)
+    }
+
     /// "fps=143.9 render skipped 3/9000 encode skipped 0/9000 behind 0.2 s".
     fn stats(&self) -> String {
         // SAFETY: plain counters.
@@ -669,11 +694,12 @@ impl Recorder {
                 ((self.o.obs_output_get_frames_dropped)(self.replay), (self.o.obs_output_get_total_frames)(self.replay))
             };
             format!(
-                "fps={:.1} render skipped {}/{} encode skipped {dropped}/{total} behind {:.1} s{}",
+                "fps={:.1} render skipped {}/{} encode skipped {dropped}/{total} behind {:.1} s (auto-clip recording {:.0} s){}",
                 (self.o.obs_get_active_fps)(),
                 (self.o.obs_get_lagged_frames)(),
                 (self.o.obs_get_total_frames)(),
                 self.lag_sec(),
+                self.session_lag_sec(),
                 if self.profile.as_ref().is_some_and(|p| p.light) { " (light preset)" } else { "" }
             )
         }
