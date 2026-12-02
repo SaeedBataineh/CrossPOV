@@ -7,7 +7,8 @@
 //! of name.
 //!
 //! Times: the match data gives each kill's time from its own clock zero;
-//! each piece's start is when its file was made. Where that zero falls on
+//! each piece's start is when its recording began plus the length of the
+//! pieces before it (see `pieces`). Where that zero falls on
 //! this PC's clock is saved with the match (see valolog.rs).
 
 use std::{
@@ -141,10 +142,18 @@ fn ms(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// The pieces, oldest first. Each starts when its file was made and ends
-/// when it was last written (or where the next starts, if that's sooner:
-/// the last piece of one play session must not seem to run into the next).
-pub fn pieces(dir: &Path) -> Vec<Piece> {
+/// The pieces, oldest first, placed on this PC's clock by what's in them.
+///
+/// OBS can write the pieces many minutes behind real time (seen: 15-20 min
+/// at 120 fps H.265), and names and dates each file when it starts writing
+/// it, not when the video in it was recorded. So only the first piece of a
+/// recording ("Session <ms>.mkv", named when the recording started) is
+/// placed by its name; each next one starts where the one before ends, by
+/// its real length. A piece still being written (no length yet) ends where it
+/// starts, so nothing is cut from it until it's done. Where each piece was
+/// placed is kept in `PLACED` beside them, so the chain survives its first
+/// pieces being deleted.
+pub fn pieces(dir: &Path, length_of: &mut dyn FnMut(&Path) -> Option<f64>) -> Vec<Piece> {
     let mut files: Vec<(PathBuf, u64, u64)> = fs::read_dir(dir)
         .map(|it| {
             it.flatten()
@@ -158,12 +167,54 @@ pub fn pieces(dir: &Path) -> Vec<Piece> {
         })
         .unwrap_or_default();
     files.sort_by_key(|f| f.1);
-    let starts: Vec<u64> = files.iter().map(|f| f.1).collect();
-    files
-        .into_iter()
-        .enumerate()
-        .map(|(i, (path, start, modified))| Piece { path, start_ms: start, end_ms: starts.get(i + 1).copied().map_or(modified, |next| next.min(modified)).max(start) })
-        .collect()
+    let placed_file = dir.join(PLACED);
+    let known: BTreeMap<String, (u64, u64)> = fs::read(&placed_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let out = place(files, &known, length_of);
+    // Keep where the finished pieces went (only those still there).
+    let keep: BTreeMap<String, (u64, u64)> = out.iter().filter(|p| p.end_ms > p.start_ms).filter_map(|p| Some((name_of(&p.path)?, (p.start_ms, p.end_ms)))).collect();
+    if keep != known {
+        let _ = serde_json::to_vec(&keep).map(|b| fs::write(&placed_file, b));
+    }
+    out
+}
+
+/// Where `pieces` keeps where it placed each piece.
+const PLACED: &str = "placed.json";
+
+fn name_of(p: &Path) -> Option<String> {
+    p.file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
+/// "Session 1796199809102.mkv": the first piece of a recording, named when it started.
+fn recording_start(p: &Path) -> Option<u64> {
+    let stem = p.file_stem()?.to_string_lossy().into_owned();
+    let n: u64 = stem.strip_prefix("Session ")?.parse().ok()?;
+    (n > 1_000_000_000_000).then_some(n)
+}
+
+/// `pieces` without the disk: (path, made, last written) oldest first, and
+/// pieces already placed (by file name: start and end).
+fn place(files: Vec<(PathBuf, u64, u64)>, known: &BTreeMap<String, (u64, u64)>, length_of: &mut dyn FnMut(&Path) -> Option<f64>) -> Vec<Piece> {
+    let made: Vec<u64> = files.iter().map(|f| f.1).collect();
+    let mut out: Vec<Piece> = Vec::with_capacity(files.len());
+    for (i, (path, created, modified)) in files.into_iter().enumerate() {
+        if let Some(&(start_ms, end_ms)) = name_of(&path).and_then(|n| known.get(&n)) {
+            out.push(Piece { path, start_ms, end_ms });
+            continue;
+        }
+        // The end of the piece before, if it's finished (same recording).
+        let after = out.last().filter(|p| p.end_ms > p.start_ms).map(|p| p.end_ms);
+        let start = recording_start(&path).or(after).unwrap_or(created);
+        let wall = made.get(i + 1).copied().map_or(modified, |next| next.min(modified)).saturating_sub(created);
+        let last = i + 1 == made.len();
+        let end = match length_of(&path) {
+            Some(sec) => start + (sec * 1000.0) as u64,
+            None if last => start, // still being written
+            None => start + wall,  // unreadable length: as long as it was written for
+        };
+        out.push(Piece { path, start_ms: start, end_ms: end });
+    }
+    out
 }
 
 /// The match's start, ms since 1970.
@@ -292,9 +343,11 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
 
     let mut made = Vec::new();
     let dir = session_dir(work);
-    let all = pieces(&dir);
-    if settings.auto_clip && !all.is_empty() {
-        for moment in moments(m, &me_id, settings, zero) {
+    let mut length_of = |p: &Path| ffmpeg::media_duration(ffmpeg, p);
+    let wanted = if settings.auto_clip { moments(m, &me_id, settings, zero) } else { Vec::new() };
+    let all = wait_for_pieces(&dir, wanted.iter().map(|x| x.end_ms).max(), &mut length_of);
+    if !all.is_empty() {
+        for moment in wanted {
             let done = existing.iter().any(|c| c.match_id.as_deref() == Some(m.id.as_str()) && c.round == Some(moment.round) && c.kills.is_some());
             if done {
                 continue;
@@ -310,13 +363,39 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
     }
     // Done with this match: its pieces (and older ones) go.
     let end = zero + m.length_ms;
-    for p in all.iter().filter(|p| p.end_ms <= end) {
+    for p in all.iter().filter(|p| p.end_ms > p.start_ms && p.end_ms <= end) {
         let _ = fs::remove_file(&p.path);
     }
     if !made.is_empty() && settings.prune_oldest {
         clips::prune(clip_root, settings.storage_limit_gb);
     }
     made
+}
+
+/// How long to wait for the recording to catch up with a match.
+const WAIT_FOR_PIECES: Duration = Duration::from_secs(60 * 60);
+
+/// The pieces, once they reach `until` (wall ms): OBS can write them well
+/// behind real time. Stops waiting when the recording stopped, or after
+/// `WAIT_FOR_PIECES`.
+fn wait_for_pieces(dir: &Path, until: Option<u64>, length_of: &mut dyn FnMut(&Path) -> Option<f64>) -> Vec<Piece> {
+    let begun = std::time::Instant::now();
+    loop {
+        let all = pieces(dir, length_of);
+        let Some(until) = until else { return all };
+        let reached = all.iter().map(|p| p.end_ms).max().unwrap_or(0);
+        // Still being written: a piece written to in the last 90 s.
+        let writing = fs::read_dir(dir)
+            .map(|it| it.flatten().filter_map(|e| e.metadata().ok()?.modified().ok()).any(|t| t.elapsed().is_ok_and(|d| d < Duration::from_secs(90))))
+            .unwrap_or(false);
+        if reached >= until || !writing || begun.elapsed() > WAIT_FOR_PIECES {
+            return all;
+        }
+        if begun.elapsed() < Duration::from_secs(1) {
+            crate::trail(&format!("auto-clip: waiting for the recording to catch up ({} s behind)", until.saturating_sub(reached) / 1000));
+        }
+        std::thread::sleep(Duration::from_secs(30));
+    }
 }
 
 fn clip_moment(m: &MatchSummary, moment: &Moment, me: &str, agent: &str, pieces: &[Piece], settings: &Settings, clip_root: &Path, ffmpeg: &Path) -> Result<ClipInfo, String> {
@@ -419,12 +498,11 @@ fn name_hotkey_clips(m: &MatchSummary, zero: u64, me: &str, agent: &str, clip_ro
 pub fn prune(work: &Path) -> u64 {
     let now = ms(SystemTime::now());
     let mut freed = 0;
-    for p in pieces(&session_dir(work)) {
-        if now.saturating_sub(p.end_ms) > KEEP_PIECES.as_millis() as u64 {
-            let size = fs::metadata(&p.path).map(|m| m.len()).unwrap_or(0);
-            if fs::remove_file(&p.path).is_ok() {
-                freed += size;
-            }
+    let files = fs::read_dir(session_dir(work)).map(|it| it.flatten().collect::<Vec<_>>()).unwrap_or_default();
+    for e in files.iter().filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("mkv"))) {
+        let Ok(meta) = e.metadata() else { continue };
+        if now.saturating_sub(meta.modified().map(ms).unwrap_or(now)) > KEEP_PIECES.as_millis() as u64 && fs::remove_file(e.path()).is_ok() {
+            freed += meta.len();
         }
     }
     freed
@@ -554,6 +632,35 @@ mod tests {
             assert!((clip.start_ms..=clip.end_ms).contains(&(zero + k.at_ms)), "kill at {} s is in the clip", k.at_ms / 1000);
         }
         assert_eq!(clip.start_ms, zero + 49_910 - BEFORE_MS);
+    }
+
+    #[test]
+    fn pieces_are_placed_by_their_length_not_their_file_dates() {
+        // Seen 2026-12-02: the recording began 11:23:29 but OBS wrote 5-minute
+        // pieces at half speed, so each file was made ~5 min later than the last.
+        let t0 = 1_796_199_809_102;
+        let f = |name: &str, made: u64| (PathBuf::from(format!("C:\\s\\{name}.mkv")), made, made + 600_000);
+        let files = vec![
+            f("Session 1796199809102", t0),
+            f("Session 2026-12-02 11-30-13", t0 + 404_000),
+            f("Session 2026-12-02 11-40-47", t0 + 1_038_000),
+            f("Session 2026-12-02 11-51-27", t0 + 1_678_000),
+        ];
+        let mut len = |p: &Path| (!p.to_string_lossy().contains("11-51-27")).then_some(300.0);
+        let got = place(files.clone(), &BTreeMap::new(), &mut len);
+        let spans: Vec<(u64, u64)> = got.iter().map(|p| (p.start_ms - t0, p.end_ms - t0)).collect();
+        assert_eq!(spans, [(0, 300_000), (300_000, 600_000), (600_000, 900_000), (900_000, 900_000)], "the last is still being written");
+        // The Round 1 clip (303-341 s into the recording) comes from the second piece.
+        let mut zero = |_: &Path| 0.0;
+        let list = cut_list(&got, t0 + 303_426, t0 + 341_483, &mut zero).unwrap();
+        assert!(list.starts_with("file 'C:/s/Session 2026-12-02 11-30-13.mkv'\ninpoint 3.426\noutpoint 41.483"), "{list}");
+        // Once its first pieces are deleted, the rest stay where they were.
+        let known: BTreeMap<String, (u64, u64)> = got.iter().take(3).map(|p| (name_of(&p.path).unwrap(), (p.start_ms, p.end_ms))).collect();
+        let later = place(files[2..].to_vec(), &known, &mut |_: &Path| Some(301.62));
+        assert_eq!((later[1].start_ms - t0, later[1].end_ms - t0), (900_000, 1_201_620));
+        // An old recording without its first piece: file dates, as before.
+        let lone = place(vec![f("Session 2026-12-02 11-30-13", t0)], &BTreeMap::new(), &mut |_: &Path| Some(300.0));
+        assert_eq!((lone[0].start_ms, lone[0].end_ms), (t0, t0 + 300_000));
     }
 
     #[test]

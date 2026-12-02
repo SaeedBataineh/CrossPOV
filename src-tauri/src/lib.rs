@@ -126,7 +126,7 @@ fn auto_clip_after(app: &AppHandle, m: matches::MatchSummary) {
             let _ = app.emit("clip-saved", clip);
         }
         if !made.is_empty() && settings.notifications {
-            let what: Vec<String> = made.iter().map(|c| autoclip::kills_label(c.kills.unwrap_or(0))).collect();
+            let what: Vec<String> = made.iter().map(|c| c.moment.clone().unwrap_or_else(|| autoclip::kills_label(c.kills.unwrap_or(0)))).collect();
             let _ = app.notification().builder().title("Auto-clips saved").body(format!("{} on {}", what.join(", "), m.map)).show();
         }
         // Your hotkey clips may have new names now.
