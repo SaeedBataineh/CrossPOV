@@ -177,8 +177,9 @@ export function cardTitle(c: ClipInfo): string {
   if (own) return own;
   if (!isTheirs(c)) {
     if (c.map && c.round != null) {
-      // An auto-clipped clutch: "Ascent · Jett · Round 7 · 1v3 clutch · 3K".
-      return [c.map, c.agent, `Round ${c.round}`, c.moment, c.kills && c.kills >= 2 ? killsLabel(c.kills) : null].filter(Boolean).join(" · ") + (c.madeMs ? " · cut" : "");
+      // An auto-clip: "Ascent · Jett · 1v3 clutch · 3K" (no round number; with nothing to name, the time).
+      const what = [c.moment, c.kills && c.kills >= 2 ? killsLabel(c.kills) : null].filter(Boolean);
+      return [c.map, c.agent, ...(what.length ? what : [clockLabel(shownMs(c))])].filter(Boolean).join(" · ") + (c.madeMs ? " · cut" : "");
     }
     return `${c.map ?? c.game ?? "Clip"} · ${clockLabel(shownMs(c))}${c.madeMs ? " · cut" : ""}`;
   }
@@ -193,12 +194,18 @@ export async function renameClip(c: ClipInfo) {
 }
 
 /**
- * "Ascent · R14 · 35 min ago". Your own clips' titles already say where
- * ("VALORANT · 21:03"), so theirs leave it out ("35 min ago") unless renamed.
+ * "Ascent · 308 MB · 35 min ago", or with `lead` in front of the size
+ * ("Auto-clipped · 308 MB · 35 min ago"). Your own clips' titles already say
+ * where, so theirs leave it out unless renamed.
  */
-export function cardMeta(c: ClipInfo): string {
-  const where = isTheirs(c) || customTitle(c.path) ? c.map ?? c.game : null;
-  return [where, c.round != null ? `R${c.round}` : null, timeAgo(shownMs(c))].filter(Boolean).join(" · ");
+export function cardMeta(c: ClipInfo, lead?: string | null): string {
+  const where = lead ?? (isTheirs(c) || customTitle(c.path) ? c.map ?? c.game : null);
+  return [where, c.sizeBytes ? formatSize(c.sizeBytes) : null, timeAgo(shownMs(c))].filter(Boolean).join(" · ");
+}
+
+/** The full date and time a clip happened, for hovering its meta line. */
+function fullDate(c: ClipInfo): string {
+  return new Date(shownMs(c)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 /** A clip's picture: its own thumbnail, else its map's art. */
@@ -233,7 +240,7 @@ export async function copyClipForDiscord(c: ClipInfo, notify: (text: string, ton
  * same fight) the picture is split: YOU on the left, THEM on the right.
  * Star it, tick it to select several, or copy it for Discord.
  */
-export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDelete, selected, onSelect, notify }: {
+export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDelete, deleteButton = true, selected, onSelect, notify }: {
   clip: ClipInfo;
   other?: ClipInfo;
   title?: string;
@@ -241,6 +248,8 @@ export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDele
   onPlay: () => void;
   onReveal?: () => void;
   onDelete?: () => void;
+  /** False: Delete only in the right-click menu, no trash button on the card. */
+  deleteButton?: boolean;
   /** Selection (Clips page): ticked or not, and how to toggle it. */
   selected?: boolean;
   onSelect?: () => void;
@@ -261,6 +270,12 @@ export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDele
   }
   const src = picture(clip);
   const t = titles[clip.path] ?? title ?? cardTitle(clip);
+  /** Renaming in place: the pencil (or a double-click) turns the title into a text box. */
+  const [editing, setEditing] = useState(false);
+  const finishEdit = (value: string | null) => {
+    setEditing(false);
+    if (value !== null && value.trim() !== t) setTitle(clip.path, value);
+  };
   const mine = isTheirs(clip) ? other : clip;
   const theirs = isTheirs(clip) ? clip : other;
   const both = Boolean(mine && theirs);
@@ -287,7 +302,7 @@ export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDele
       ...(onReveal ? [{ label: "Show in folder", icon: <FolderOpen size={15} />, run: onReveal }] : []),
       ...(notify && isDesktop ? [{ label: "Copy for Discord", icon: <BrandLogo icon={siDiscord} size={15} />, run: () => void copyIt() }] : []),
       { label: fav ? "Remove from favourites" : "Add to favourites", icon: <Star size={15} weight={fav ? "fill" : "regular"} />, run: () => toggleFavourite(clip.path), separator: true },
-      { label: "Rename", icon: <PencilSimple size={15} />, run: () => void renameClip(clip) },
+      { label: "Rename", icon: <PencilSimple size={15} />, run: () => setEditing(true) },
       ...(onDelete ? [{ label: "Delete", icon: <Trash size={15} />, run: onDelete, danger: true, separator: true }] : []),
     ];
     openContextMenu(x, y, items);
@@ -330,8 +345,29 @@ export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDele
       </div>
       <div className="gbody">
         <span className="gtext">
-          <b className="gtitle" title={t} onDoubleClick={() => void renameClip(clip)}>{t}</b>
-          <span className="gmeta"><Clock size={13} aria-hidden />{meta ?? cardMeta(clip)}</span>
+          {editing ? (
+            <input
+              className="gtitle-edit"
+              aria-label="Clip name"
+              defaultValue={t}
+              autoFocus
+              onFocus={(e) => e.currentTarget.select()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+                else if (e.key === "Escape") {
+                  e.currentTarget.dataset.cancel = "1";
+                  e.currentTarget.blur();
+                }
+              }}
+              onBlur={(e) => finishEdit(e.currentTarget.dataset.cancel ? null : e.currentTarget.value)}
+            />
+          ) : (
+            <span className="gtitle-row">
+              <b className="gtitle" title={t} onDoubleClick={() => setEditing(true)}>{t}</b>
+              <button type="button" className="gedit" aria-label={`Rename ${t}`} title="Rename" onClick={() => setEditing(true)}><PencilSimple size={13} aria-hidden /></button>
+            </span>
+          )}
+          <span className="gmeta" title={fullDate(clip)}><Clock size={13} aria-hidden />{meta ?? cardMeta(clip)}</span>
         </span>
         <span className="gbtns">
           {notify && (
@@ -340,7 +376,7 @@ export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDele
             </button>
           )}
           {onReveal && <button type="button" className="gbtn" aria-label={`Show ${t} in folder`} title="Show in folder" onClick={onReveal}><FolderOpen size={16} aria-hidden /></button>}
-          {onDelete && <button type="button" className="gbtn danger" aria-label={`Delete ${t}`} title="Delete" onClick={onDelete}><Trash size={16} aria-hidden /></button>}
+          {onDelete && deleteButton && <button type="button" className="gbtn danger" aria-label={`Delete ${t}`} title="Delete" onClick={onDelete}><Trash size={16} aria-hidden /></button>}
         </span>
       </div>
     </div>

@@ -8,6 +8,7 @@ import type { Page } from "../components/Sidebar";
 import { Keycap } from "../components/TopBar";
 import { mapArt } from "../components/ValorantArt";
 import { cardTitle, Notice } from "../components/ui";
+import { deleteWithUndo } from "../lib/deleteClips";
 import {
   addStreamerChannel,
   findMe,
@@ -279,6 +280,7 @@ export default function Home({
                 show={show}
                 streamers={streamers[m.id]}
                 onOpen={onOpen}
+                onDelete={(c) => void deleteWithUndo([c], `"${cardTitle(c)}"`, recorder.show, recorder.refreshClips)}
                 actions={isDesktop && <button type="button" className="btn quiet" style={{ alignSelf: "flex-start" }} onClick={() => void recheck(m.id)} disabled={rechecking === m.id}>{rechecking === m.id ? "Checking…" : "Check this match again"}</button>}
               >
                 {(streamers[m.id]?.suggested ?? []).map((s) => (
@@ -415,7 +417,7 @@ function RecentClips({ clips, onOpen, onAll }: { clips: ClipInfo[]; onOpen: (c: 
                     {c.durationSec != null && <span className="absolute right-1 bottom-1 rounded bg-black/70 px-1 text-[10px] leading-4 text-white tabular-nums">{formatDuration(c.durationSec)}</span>}
                   </span>
                   <span className="flex min-w-0 flex-col">
-                    <b className="truncate text-[13px] font-medium text-zinc-100">{c.kind === "theirs" && c.round ? `R${c.round} · ` : ""}{cardTitle(c)}</b>
+                    <b className="truncate text-[13px] font-medium text-zinc-100">{cardTitle(c)}</b>
                     <span className="truncate text-[12px] text-zinc-400">{[c.kind === "theirs" ? c.streamer : c.map ?? c.game, timeAgo(shownMs(c))].filter(Boolean).join(" · ")}</span>
                   </span>
                 </button>
