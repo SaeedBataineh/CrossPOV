@@ -232,8 +232,9 @@ export function MatchCard({
   for (const c of myClips) {
     if (paired.has(c.path)) continue;
     saved++;
+    // Auto-clips carry a kill count; only clips without one came from the hotkey.
     const into = Math.max(0, Math.round((c.createdMs - (c.durationSec ?? 0) * 1000 - clockZero(match)) / 1000));
-    tiles.push(<GalleryCard key={c.path} clip={c} title={cardTitle(c)} meta={`Saved with your hotkey · ${Math.floor(into / 60)}:${String(into % 60).padStart(2, "0")} into the match`} notify={notify} onPlay={() => onOpen(c)} />);
+    tiles.push(<GalleryCard key={c.path} clip={c} title={cardTitle(c)} meta={`${c.kills != null ? "Auto-clipped" : "Saved with your hotkey"} · ${Math.floor(into / 60)}:${String(into % 60).padStart(2, "0")} into the match`} notify={notify} onPlay={() => onOpen(c)} />);
   }
 
   const minutes = match.lengthMs ? Math.round(match.lengthMs / 60000) : 0;
