@@ -28,9 +28,11 @@ pub fn encode_args(enc: VideoEncoder, kbps: Option<u32>, hevc: bool) -> Vec<Stri
     let mut a = vec!["-c:v".to_string(), if hevc { enc.hevc_codec() } else { enc.codec() }.to_string()];
     match (enc, kbps) {
         // Near-transparent quality for cuts: a second encode should lose
-        // as little as possible.
-        (VideoEncoder::Nvenc, None) => push(&mut a, &["-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "17", "-b:v", "0"]),
-        (VideoEncoder::Amf, None) => push(&mut a, &["-quality", "quality", "-rc", "cqp", "-qp_i", "17", "-qp_p", "18"]),
+        // as little as possible. The low quantizer does that; the slowest
+        // presets (p6/p7, AMF "quality") barely add to it at this quality
+        // but took about twice as long, so cuts use the middle ones.
+        (VideoEncoder::Nvenc, None) => push(&mut a, &["-preset", "p4", "-tune", "hq", "-rc", "vbr", "-cq", "17", "-b:v", "0"]),
+        (VideoEncoder::Amf, None) => push(&mut a, &["-quality", "balanced", "-rc", "cqp", "-qp_i", "17", "-qp_p", "18"]),
         (_, None) => push(&mut a, &["-b:v", "14M"]),
         (enc, Some(k)) => {
             let (b, max, buf) = (format!("{k}k"), format!("{}k", k * 3 / 2), format!("{}k", k * 2));
@@ -45,13 +47,27 @@ pub fn encode_args(enc: VideoEncoder, kbps: Option<u32>, hevc: bool) -> Vec<Stri
     a
 }
 
+/// The start of a command that reads `start` seconds into `input`.
+/// `hw` decodes on the graphics card (D3D11). Decoding the 120 fps H.265
+/// recordings on the CPU was the slow part of every re-encode; callers retry
+/// with `hw` off when the card can't (see `proxy_args`: `-hwaccel auto`
+/// crashed FFmpeg 8.1 on HEVC clips, D3D11 doesn't).
+fn input_args(a: &mut Vec<String>, input: &Path, start: f64, hw: bool) {
+    push(a, &["-hide_banner", "-loglevel", "error", "-y"]);
+    if hw {
+        push(a, &["-hwaccel", "d3d11va"]);
+    }
+    push(a, &["-ss", &secs(start), "-i"]);
+    a.push(input.to_string_lossy().into_owned());
+}
+
 /// A trimmed copy from `start` to `end` seconds. `exact` re-encodes so the
 /// cut lands on the very frame; otherwise it copies (instant, but starts at
-/// the keyframe before `start`).
-pub fn trim_args(input: &Path, out: &Path, start: f64, end: f64, exact: bool, enc: VideoEncoder, hevc: bool) -> Vec<String> {
+/// the keyframe before `start`). `hw`: decode on the graphics card (exact only).
+#[allow(clippy::too_many_arguments)]
+pub fn trim_args(input: &Path, out: &Path, start: f64, end: f64, exact: bool, enc: VideoEncoder, hevc: bool, hw: bool) -> Vec<String> {
     let mut a = Vec::new();
-    push(&mut a, &["-hide_banner", "-loglevel", "error", "-y", "-ss", &secs(start), "-i"]);
-    a.push(input.to_string_lossy().into_owned());
+    input_args(&mut a, input, start, exact && hw);
     push(&mut a, &["-t", &secs(end - start)]);
     if exact {
         push(&mut a, &["-map", "0:v:0", "-map", "0:a?"]);
@@ -89,12 +105,11 @@ pub fn discord_max_seconds() -> u32 {
 }
 
 /// A copy of `start`..`end` that fits Discord's free upload limit: one sound
-/// track, smaller picture for longer clips.
-pub fn discord_args(input: &Path, out: &Path, start: f64, end: f64, enc: VideoEncoder) -> Option<Vec<String>> {
+/// track, smaller picture for longer clips. `hw`: decode on the graphics card.
+pub fn discord_args(input: &Path, out: &Path, start: f64, end: f64, enc: VideoEncoder, hw: bool) -> Option<Vec<String>> {
     let (kbps, height) = discord_plan(end - start)?;
     let mut a = Vec::new();
-    push(&mut a, &["-hide_banner", "-loglevel", "error", "-y", "-ss", &secs(start), "-i"]);
-    a.push(input.to_string_lossy().into_owned());
+    input_args(&mut a, input, start, hw);
     push(&mut a, &["-t", &secs(end - start), "-map", "0:v:0", "-map", "0:a:0?"]);
     // By the shape it's shown in (`dar`), with square pixels: a stretched clip
     // comes out 16:9 wherever it's played.
@@ -170,15 +185,20 @@ mod tests {
     #[test]
     fn quick_trim_copies_and_exact_trim_encodes() {
         let (i, o) = (PathBuf::from("in.mp4"), PathBuf::from("out.mp4"));
-        let quick = joined(&trim_args(&i, &o, 55.0, 70.5, false, VideoEncoder::Nvenc, false));
+        let quick = joined(&trim_args(&i, &o, 55.0, 70.5, false, VideoEncoder::Nvenc, false, true));
         assert!(quick.contains("-ss 55.000 -i in.mp4 -t 15.500"));
         assert!(quick.contains("-c copy"));
         assert!(quick.contains("+faststart"));
-        let exact = joined(&trim_args(&i, &o, 55.0, 70.5, true, VideoEncoder::Nvenc, false));
+        assert!(!quick.contains("-hwaccel"), "a copy decodes nothing: {quick}");
+        let exact = joined(&trim_args(&i, &o, 55.0, 70.5, true, VideoEncoder::Nvenc, false, true));
+        assert!(exact.contains("-hwaccel d3d11va -ss 55.000 -i in.mp4"), "decodes on the graphics card: {exact}");
+        assert!(exact.contains("-preset p4"), "{exact}");
+        let soft = joined(&trim_args(&i, &o, 55.0, 70.5, true, VideoEncoder::Nvenc, false, false));
+        assert!(!soft.contains("-hwaccel"), "the fallback decodes on the CPU: {soft}");
         assert!(exact.contains("-c:v h264_nvenc"));
         assert!(exact.contains("-c:a aac"));
         assert!(!exact.contains("-c copy"));
-        let h265 = joined(&trim_args(&i, &o, 55.0, 70.5, true, VideoEncoder::Nvenc, true));
+        let h265 = joined(&trim_args(&i, &o, 55.0, 70.5, true, VideoEncoder::Nvenc, true, true));
         assert!(h265.contains("-c:v hevc_nvenc") && h265.contains("-tag:v hvc1"), "an H.265 clip's cut stays H.265: {h265}");
     }
 
