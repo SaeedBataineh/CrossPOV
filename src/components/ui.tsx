@@ -240,7 +240,7 @@ export async function copyClipForDiscord(c: ClipInfo, notify: (text: string, ton
  * same fight) the picture is split: YOU on the left, THEM on the right.
  * Star it, tick it to select several, or copy it for Discord.
  */
-export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDelete, deleteButton = true, selected, onSelect, notify }: {
+export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDelete, selected, onSelect, notify }: {
   clip: ClipInfo;
   other?: ClipInfo;
   title?: string;
@@ -248,8 +248,6 @@ export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDele
   onPlay: () => void;
   onReveal?: () => void;
   onDelete?: () => void;
-  /** False: Delete only in the right-click menu, no trash button on the card. */
-  deleteButton?: boolean;
   /** Selection (Clips page): ticked or not, and how to toggle it. */
   selected?: boolean;
   onSelect?: () => void;
@@ -339,9 +337,7 @@ export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDele
             {selected && <Check size={13} weight="bold" aria-hidden />}
           </button>
         )}
-        <button type="button" className={fav ? "gstar on" : "gstar"} aria-pressed={fav} aria-label={fav ? `Unstar ${t}` : `Star ${t}`} title={fav ? "Remove from favourites" : "Add to favourites"} onClick={() => toggleFavourite(clip.path)}>
-          <Star size={15} weight={fav ? "fill" : "bold"} aria-hidden />
-        </button>
+        {fav && <span className="gfav" title="Favourite" aria-label="Favourite"><Star size={13} weight="fill" aria-hidden /></span>}
       </div>
       <div className="gbody">
         <span className="gtext">
@@ -362,21 +358,9 @@ export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDele
               onBlur={(e) => finishEdit(e.currentTarget.dataset.cancel ? null : e.currentTarget.value)}
             />
           ) : (
-            <span className="gtitle-row">
-              <b className="gtitle" title={t} onDoubleClick={() => setEditing(true)}>{t}</b>
-              <button type="button" className="gedit" aria-label={`Rename ${t}`} title="Rename" onClick={() => setEditing(true)}><PencilSimple size={13} aria-hidden /></button>
-            </span>
+            <b className="gtitle" title={t} onDoubleClick={() => setEditing(true)}>{t}</b>
           )}
           <span className="gmeta" title={fullDate(clip)}><Clock size={13} aria-hidden />{meta ?? cardMeta(clip)}</span>
-        </span>
-        <span className="gbtns">
-          {notify && (
-            <button type="button" className={`gbtn discord ${copy}`} title="Copy for Discord" aria-label={`Copy ${t} for Discord`} aria-busy={copy === "busy"} onClick={() => void copyIt()}>
-              {copy === "done" ? <Check size={16} weight="bold" aria-hidden /> : <BrandLogo icon={siDiscord} size={17} />}
-            </button>
-          )}
-          {onReveal && <button type="button" className="gbtn" aria-label={`Show ${t} in folder`} title="Show in folder" onClick={onReveal}><FolderOpen size={16} aria-hidden /></button>}
-          {onDelete && deleteButton && <button type="button" className="gbtn danger" aria-label={`Delete ${t}`} title="Delete" onClick={onDelete}><Trash size={16} aria-hidden /></button>}
         </span>
       </div>
     </div>
