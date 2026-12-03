@@ -1032,3 +1032,11 @@ button, a, [role="tab"] { -webkit-tap-highlight-color: transparent; touch-action
 }
 .player-wrap:fullscreen > .video-stage { flex: 1 1 0; min-height: 0; container-type: size; display: grid; place-items: center; }
 .player-wrap > .video-stage > .video-box { width: min(100%, 100cqh * 16 / 9); aspect-ratio: 16 / 9; }
+
+/* Clip card title: rename in place with the pencil, like a file name. */
+.gtitle-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.gtitle-row .gtitle { min-width: 0; }
+.gedit { flex: none; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--muted); opacity: 0.7; transition: opacity 0.12s ease-out, background-color 0.12s ease-out, color 0.12s ease-out; }
+.gedit:hover, .gedit:focus-visible { opacity: 1; color: #fff; background: var(--raised); }
+.gtitle-edit { width: 100%; min-width: 0; font: inherit; font-size: 14px; font-weight: 600; color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; margin: -3px 0 -3px -7px; outline: none; }
+.gtitle-edit:focus { border-color: var(--muted); }

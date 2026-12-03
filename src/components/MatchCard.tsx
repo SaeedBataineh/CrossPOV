@@ -2,10 +2,10 @@ import { useState, type ReactNode } from "react";
 import { CaretDown, Clock, SpinnerGap } from "@phosphor-icons/react";
 import { findMe, type ClipInfo, type MatchPlayer, type MatchStreamers, type MatchSummary, type WebStreamer } from "../lib/backend";
 import { progress, result, streamerLabel } from "../lib/matchInfo";
-import { clockZero, type Pair } from "../lib/pairs";
+import type { Pair } from "../lib/pairs";
 import { matchTimeAgo } from "../lib/useMatches";
 import { TwitchIcon } from "./Icons";
-import { Avatar, cardTitle, GalleryCard, PendingCard } from "./ui";
+import { Avatar, cardMeta, cardTitle, GalleryCard, PendingCard } from "./ui";
 import { MapThumb } from "./ValorantArt";
 import { PostMatchScoreboard, RoundTimeline } from "./PostMatch";
 
@@ -118,6 +118,7 @@ export function MatchCard({
   streamers,
   web,
   onOpen,
+  onDelete,
   actions,
   children,
   notify,
@@ -132,6 +133,8 @@ export function MatchCard({
   streamers?: MatchStreamers;
   web?: WebStreamer[] | "checking";
   onOpen: (c: ClipInfo) => void;
+  /** Right-click Delete on the clip cards. */
+  onDelete?: (c: ClipInfo) => void;
   actions?: ReactNode;
   children?: ReactNode;
   /** Shows "Copy for Discord" on the clip cards when given. */
@@ -206,7 +209,8 @@ export function MatchCard({
   if (show !== "mine") {
     for (const f of cards) {
       const c = clipFor(f);
-      const title = `R${f.round + 1} · ${what(f)}`;
+      const w = what(f);
+      const title = w.charAt(0).toUpperCase() + w.slice(1);
       if (!c) {
         tiles.push(
           <PendingCard key={`${f.login}-${f.round}`} title={title} meta={f.name}>
@@ -218,7 +222,7 @@ export function MatchCard({
       const p = pairOf(c);
       if (p) paired.add(p.mine.path);
       saved++;
-      tiles.push(<GalleryCard key={c.path} clip={c} other={p?.mine} title={title} meta={p ? `Both sides · ${f.name}` : `Their side · ${f.name}`} notify={notify} onPlay={() => onOpen(c)} />);
+      tiles.push(<GalleryCard key={c.path} clip={c} other={p?.mine} title={title} meta={cardMeta(c, f.name)} notify={notify} onPlay={() => onOpen(c)} onDelete={onDelete && (() => onDelete(c))} deleteButton={false} />);
     }
   } else {
     for (const c of myClips) {
@@ -226,15 +230,14 @@ export function MatchCard({
       if (!p) continue;
       paired.add(c.path);
       saved++;
-      tiles.push(<GalleryCard key={c.path} clip={c} other={p.theirs} title={cardTitle(c)} meta={`Both sides · ${p.theirs.streamer ?? "streamer"}`} notify={notify} onPlay={() => onOpen(c)} />);
+      tiles.push(<GalleryCard key={c.path} clip={c} other={p.theirs} title={cardTitle(c)} meta={cardMeta(c, p.theirs.streamer ?? "Both sides")} notify={notify} onPlay={() => onOpen(c)} onDelete={onDelete && (() => onDelete(c))} deleteButton={false} />);
     }
   }
   for (const c of myClips) {
     if (paired.has(c.path)) continue;
     saved++;
     // Auto-clips carry a kill count; only clips without one came from the hotkey.
-    const into = Math.max(0, Math.round((c.createdMs - (c.durationSec ?? 0) * 1000 - clockZero(match)) / 1000));
-    tiles.push(<GalleryCard key={c.path} clip={c} title={cardTitle(c)} meta={`${c.kills != null ? "Auto-clipped" : "Saved with your hotkey"} · ${Math.floor(into / 60)}:${String(into % 60).padStart(2, "0")} into the match`} notify={notify} onPlay={() => onOpen(c)} />);
+    tiles.push(<GalleryCard key={c.path} clip={c} title={cardTitle(c)} meta={cardMeta(c, c.kills != null ? "Auto-clipped" : "Hotkey")} notify={notify} onPlay={() => onOpen(c)} onDelete={onDelete && (() => onDelete(c))} deleteButton={false} />);
   }
 
   const minutes = match.lengthMs ? Math.round(match.lengthMs / 60000) : 0;
