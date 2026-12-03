@@ -875,6 +875,12 @@ impl StreamerWorker {
 
     /// Checks one match now (the "Check again" button).
     pub fn check_now(&self, match_id: &str) -> Result<MatchStreamers, String> {
+        // Each match is checked by hand at most once: after a clean check
+        // (automatic or manual) the app shows the result instead of the button.
+        let known = self.store.get(match_id);
+        if known.checked_ms.is_some() && known.error.is_none() {
+            return Ok(known);
+        }
         let m = self.matches.list().into_iter().find(|m| m.id == match_id).ok_or("Match not found")?;
         self.process(&m, true, true)?;
         Ok(self.store.get(match_id))
