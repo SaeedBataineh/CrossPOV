@@ -1,5 +1,5 @@
-import { Broadcast, FilmStrip, GearSix, House, Info, type Icon } from "@phosphor-icons/react";
-import { isDesktop, type UpdateStatus } from "../lib/backend";
+import { ArrowCircleUp, Broadcast, FilmStrip, GearSix, House, Info, type Icon } from "@phosphor-icons/react";
+import { isDesktop, retryUpdate, type UpdateStatus } from "../lib/backend";
 import { Logo } from "./Icons";
 
 export type Page = "home" | "clips" | "streamers" | "settings";
@@ -8,6 +8,7 @@ const NAV: { id: Page; label: string; Icon: Icon }[] = [
   { id: "home", label: "Home", Icon: House },
   { id: "clips", label: "Clips", Icon: FilmStrip },
   { id: "streamers", label: "Streamers", Icon: Broadcast },
+  { id: "settings", label: "Settings", Icon: GearSix },
 ];
 
 const item =
@@ -25,7 +26,7 @@ function NavItem({ page, id, label, Icon, onNavigate }: { page: Page; id: Page; 
   );
 }
 
-/** Medal-style thin sidebar: the mark at the top, the pages, and Settings at the bottom. */
+/** Medal-style thin sidebar: the mark at the top, the pages, and an Update button at the bottom when a new version is ready. */
 export function Sidebar({ page, update, onNavigate }: { page: Page; update: UpdateStatus | null; onNavigate: (p: Page) => void }) {
   return (
     <nav aria-label="Main" className="flex min-h-0 w-[76px] flex-col items-center gap-1.5 overflow-y-auto border-r border-[#222225] bg-[#0f0f11] pt-3.5 pb-3">
@@ -37,14 +38,19 @@ export function Sidebar({ page, update, onNavigate }: { page: Page; update: Upda
       ))}
       <span className="flex-1" />
       {update?.state === "waiting" && (
-        <span
-          className="mb-1 w-[60px] rounded-lg bg-[#3b9eff]/[0.12] px-1 py-1.5 text-center text-[10px] leading-tight font-semibold text-[#6ab7ff]"
-          title={`Update v${update.version} installs as soon as VALORANT is closed`}
+        <button
+          type="button"
+          className={`${item} mb-1 bg-[#3b9eff]/[0.14] text-[#6ab7ff] hover:bg-[#3b9eff]/[0.22] hover:text-white`}
+          title={`v${update.version} is ready. Installs by itself once your game is closed, or click to install now (CrossPOV restarts).`}
+          onClick={() => void retryUpdate()}
         >
-          Update after game
-        </span>
+          <span className="relative">
+            <ArrowCircleUp size={22} weight="fill" aria-hidden />
+            <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-[#3b9eff] ring-2 ring-[#0f0f11]" aria-hidden />
+          </span>
+          <span>Update</span>
+        </button>
       )}
-      <NavItem page={page} id="settings" label="Settings" Icon={GearSix} onNavigate={onNavigate} />
       {!isDesktop && (
         <a className={`${item} ${idle}`} href="/">
           <Info size={22} aria-hidden />
