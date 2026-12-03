@@ -181,11 +181,11 @@ pub fn fetch_latest(server: &str, region: &str, riot_id: &str) -> Result<MatchSu
     }
 }
 
-/// Deathmatch and Team Deathmatch ("hurm"): not checked for. They have no
-/// rounds to clutch or line up with streamers, so they are never saved or clipped.
-pub fn is_deathmatch(mode: &str) -> bool {
+/// Deathmatch, Team Deathmatch ("hurm") and Skirmish: not checked for. They
+/// aren't real matches to clip, so they are never saved, listed or clipped.
+pub fn is_skipped_mode(mode: &str) -> bool {
     let m = mode.trim().to_lowercase();
-    m.contains("deathmatch") || m == "hurm"
+    m.contains("deathmatch") || m == "hurm" || m.contains("skirmish")
 }
 
 /// Whether two Riot IDs are the same account as typed ("Name#TAG", any case, spaces around ignored).
@@ -249,8 +249,14 @@ impl MatchStore {
         Ok(())
     }
 
-    /// Newest first.
+    /// Newest first. Deathmatches and skirmishes saved by older versions are left out.
     pub fn list(&self) -> Vec<MatchSummary> {
+        let mut out = self.list_all();
+        out.retain(|m| !is_skipped_mode(&m.mode));
+        out
+    }
+
+    fn list_all(&self) -> Vec<MatchSummary> {
         let Ok(entries) = fs::read_dir(&self.dir) else { return Vec::new() };
         let mut out: Vec<MatchSummary> = entries
             .flatten()
@@ -274,6 +280,10 @@ impl MatchStore {
 
     fn prune(&self) {
         for old in self.list().into_iter().skip(KEEP) {
+            let _ = fs::remove_file(self.path(&old.id));
+        }
+        // Deathmatches and skirmishes saved by older versions go too.
+        for old in self.list_all().into_iter().filter(|m| is_skipped_mode(&m.mode)) {
             let _ = fs::remove_file(self.path(&old.id));
         }
     }
@@ -366,7 +376,7 @@ impl MatchWatcher {
     }
 
     /// Asks the server now. Returns the latest match (new or already known),
-    /// or None when it's a deathmatch, which is skipped.
+    /// or None when it's a deathmatch or skirmish, which are skipped.
     pub fn check_now(&self) -> Result<Option<MatchSummary>, String> {
         let s = self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let result = fetch_latest(&s.server_url, &s.region, &s.riot_id);
@@ -383,7 +393,7 @@ impl MatchWatcher {
         };
         (self.listener)(MatchEvent::Status(status));
         let mut m = result?;
-        if is_deathmatch(&m.mode) {
+        if is_skipped_mode(&m.mode) {
             return Ok(None);
         }
         if !self.store.has(&m.id) {
@@ -499,12 +509,12 @@ mod tests {
     }
 
     #[test]
-    fn deathmatches_are_skipped() {
-        for mode in ["Deathmatch", "Team Deathmatch", "deathmatch", "hurm"] {
-            assert!(is_deathmatch(mode), "{mode}");
+    fn deathmatches_and_skirmishes_are_skipped() {
+        for mode in ["Deathmatch", "Team Deathmatch", "deathmatch", "hurm", "Skirmish", "skirmish"] {
+            assert!(is_skipped_mode(mode), "{mode}");
         }
         for mode in ["Competitive", "Unrated", "Swiftplay", "Spike Rush", "Premier", ""] {
-            assert!(!is_deathmatch(mode), "{mode}");
+            assert!(!is_skipped_mode(mode), "{mode}");
         }
     }
 
@@ -543,6 +553,26 @@ mod tests {
         let list = store.list();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].started_at, "2026-11-25T00:00:00Z", "newest first");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saved_skirmishes_are_hidden_and_pruned() {
+        let dir = std::env::temp_dir().join(format!("crosspov-skirmish-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = MatchStore::new(dir.clone());
+        let mut m = serde_json::from_str::<LatestResponse>(SAMPLE).unwrap().match_;
+        m.id = "old-skirmish".into();
+        m.mode = "Skirmish".into();
+        // As an older version saved it, without going through save().
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(store.path(&m.id), serde_json::to_vec(&m).unwrap()).unwrap();
+        assert!(store.list().is_empty(), "hidden from the list");
+        m.id = "real".into();
+        m.mode = "Competitive".into();
+        store.save(&m).unwrap();
+        assert_eq!(store.list().len(), 1);
+        assert!(!dir.join("old-skirmish.json").exists(), "removed on the next save");
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -11,7 +11,7 @@
 // Responses are cached at Cloudflare's edge so each match is fetched from
 // upstream once, which keeps us inside the free rate limit.
 
-import { fromHenrikV4, isDeathmatch, type HMatch, type MatchSummary } from "./match.ts";
+import { fromHenrikV4, isSkippedMode, type HMatch, type MatchSummary } from "./match.ts";
 import { scannerForgetLinks, scannerHealth, scannerLinks, scannerSaveLinks, scannerStreams, scannerVerify, type ScannerEnv } from "./scanner.ts";
 import { clientVersion, LATEST_JSON, outdated, parseLatest, type Latest } from "./appVersion.ts";
 import { checkChannel, findStreamers, isMainAccount, twitchAvatar, TwitchError, type TwitchEnv, type WrongGame } from "./twitch.ts";
@@ -37,7 +37,7 @@ export interface Env extends TwitchEnv, ScannerEnv {
 const VERSION = "1";
 const REGIONS = new Set(["na", "eu", "ap", "kr", "br", "latam"]);
 const LATEST_TTL = 60; // seconds: a new match can appear at any time
-const LATEST_LOOKBACK = 3; // matches asked for, to look past deathmatches
+const LATEST_LOOKBACK = 5; // matches asked for, to look past deathmatches and skirmishes
 const MATCH_TTL = 60 * 60 * 24 * 7; // finished matches never change
 const STREAMERS_TTL = 2 * 60; // VODs appear and grow, so re-check every couple of minutes
 
@@ -172,13 +172,13 @@ async function latestMatch(url: URL, env: Env, ctx?: ExecutionContext): Promise<
 
   const latestIn = (r: string) =>
     cachedData(`latest/${r}/${encodeURIComponent(name.toLowerCase())}/${encodeURIComponent(tag.toLowerCase())}`, LATEST_TTL, ctx, async () => {
-      // A few, so a deathmatch played after a real match doesn't hide it.
+      // A few, so a deathmatch or skirmish played after a real match doesn't hide it.
       const path = `/valorant/v4/matches/${r}/pc/${encodeURIComponent(name)}/${encodeURIComponent(tag)}?size=${LATEST_LOOKBACK}`;
       const res = (await henrik(env, path)) as { data?: HMatch[] };
       const all = res.data ?? [];
       if (!all.length) throw new HttpError(404, "No recent matches found.");
-      // Newest match that isn't a deathmatch; if they all are, the newest (the app skips it).
-      const pick = all.find((d) => !isDeathmatch(d.metadata?.queue?.id) && !isDeathmatch(d.metadata?.queue?.name)) ?? all[0];
+      // Newest match that isn't a deathmatch or skirmish; if they all are, the newest (the app skips it).
+      const pick = all.find((d) => !isSkippedMode(d.metadata?.queue?.id) && !isSkippedMode(d.metadata?.queue?.name)) ?? all[0];
       const match: MatchSummary = fromHenrikV4(pick);
       return { match };
     });
@@ -198,7 +198,7 @@ async function latestMatch(url: URL, env: Env, ctx?: ExecutionContext): Promise<
   }
   // Start finding streamers and lining up their VODs now, in the background,
   // so the answer is ready (or nearly) when the app asks a moment later.
-  if (ctx && body.match && !isDeathmatch(body.match.mode)) ctx.waitUntil(warmStreamers(body.accountRegion ?? region, body.match, env, ctx));
+  if (ctx && body.match && !isSkippedMode(body.match.mode)) ctx.waitUntil(warmStreamers(body.accountRegion ?? region, body.match, env, ctx));
   return json(body, 200, LATEST_TTL);
 }
 
