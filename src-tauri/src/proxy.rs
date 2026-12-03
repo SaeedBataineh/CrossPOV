@@ -60,7 +60,9 @@ pub fn proxy_args(clip: &Path, out: &Path, enc: VideoEncoder, hw: bool) -> Vec<S
     }
     a.push("-i".into());
     a.push(clip.to_string_lossy().into_owned());
-    let filter = format!("scale=-2:'min({HEIGHT},ih)',fps={FPS}");
+    // Drop to 30 fps before scaling: scaling all 120 recorded frames and
+    // then throwing 3 of 4 away was most of the work after decoding.
+    let filter = format!("fps={FPS},scale=-2:'min({HEIGHT},ih)'");
     push(&mut a, &["-map", "0:v:0", "-an", "-sn", "-vf", &filter, "-c:v", enc.codec()]);
     match enc {
         VideoEncoder::Nvenc => push(&mut a, &["-preset", "p1", "-rc", "vbr", "-cq", "30", "-b:v", "0"]),
@@ -150,7 +152,7 @@ mod tests {
         assert!(a.contains("-g 1 -bf 0"), "{a}");
         assert!(a.contains("-an") && a.contains("-map 0:v:0"), "{a}");
         assert!(a.contains("-c:v h264_nvenc"), "{a}");
-        assert!(a.contains("scale=-2:'min(1080,ih)',fps=30"), "{a}");
+        assert!(a.contains("fps=30,scale=-2:'min(1080,ih)'"), "frames are dropped before they're scaled: {a}");
         assert!(a.ends_with("C:/cache/p.mp4"), "{a}");
         let mf = proxy_args(Path::new("a.mp4"), Path::new("p.mp4"), VideoEncoder::Cpu, false).join(" ");
         assert!(!mf.contains("-hwaccel"), "{mf}");
