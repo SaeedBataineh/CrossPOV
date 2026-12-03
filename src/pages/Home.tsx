@@ -281,7 +281,7 @@ export default function Home({
                 streamers={streamers[m.id]}
                 onOpen={onOpen}
                 onDelete={(c) => void deleteWithUndo([c], `"${cardTitle(c)}"`, recorder.show, recorder.refreshClips)}
-                actions={isDesktop && <button type="button" className="btn quiet" style={{ alignSelf: "flex-start" }} onClick={() => void recheck(m.id)} disabled={rechecking === m.id}>{rechecking === m.id ? "Checking…" : "Check this match again"}</button>}
+                actions={isDesktop && <CheckResult s={streamers[m.id]} busy={rechecking === m.id} onCheck={() => void recheck(m.id)} />}
               >
                 {(streamers[m.id]?.suggested ?? []).map((s) => (
                   <Suggestion key={s.login} match={m} riotId={settings.riotId} s={s} onAdded={putStreamers} />
@@ -312,6 +312,25 @@ export default function Home({
       </aside>
       </div>
     </section>
+  );
+}
+
+// ---------- Streamer check ----------
+
+/** Each match is checked for streamers once: until then a button, after that the result. */
+function CheckResult({ s, busy, onCheck }: { s?: MatchStreamers; busy: boolean; onCheck: () => void }) {
+  if (s?.checkedMs && !s.error) {
+    const n = s.players.length + (s.suggested?.length ?? 0);
+    return (
+      <p className="muted small" style={{ margin: 0 }}>
+        {n ? `Checked for streamers: ${n === 1 ? "1 streamer" : `${n} streamers`} found` : "Checked for streamers: no streamers found"}
+      </p>
+    );
+  }
+  return (
+    <button type="button" className="btn quiet" style={{ alignSelf: "flex-start" }} onClick={onCheck} disabled={busy}>
+      {busy ? "Checking…" : s?.error ? "Try checking again" : "Check for streamers"}
+    </button>
   );
 }
 
