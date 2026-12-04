@@ -5,7 +5,7 @@ import { Keycap } from "../components/TopBar";
 import { Select } from "../components/Select";
 import { AppIcon, Panel, Row, SaveState, Seg, Toggle } from "../components/ui";
 import { diagnostics, isDesktop, knownGames, pickFolder, pickGameExe } from "../lib/backend";
-import { estimateClipMb, REGIONS, targetMbps, type Quality, type Resolution, type Settings as S } from "../lib/settings";
+import { CLUTCH_SIZES, estimateClipMb, REGIONS, targetMbps, type Quality, type Resolution, type Settings as S } from "../lib/settings";
 import { same, validRiotId } from "../lib/riotId";
 import { useDraft } from "../lib/useDraft";
 
@@ -353,6 +353,26 @@ function GeneralSettings({ settings, onSaved, section }: { settings: S; onSaved:
           {draft.autoClip && (
             <Row label="Clutches" help="last alive vs 2 or more, or 2 of you vs 4 or 5">
               <Toggle label="Clutches" checked={draft.autoClipClutches} onChange={(v) => set("autoClipClutches", v)} />
+            </Row>
+          )}
+          {((draft.autoClip && draft.autoClipClutches) || draft.clipTeamClutches) && (
+            <Row label="Clutch sizes" help="you (and a teammate) vs this many; yours and teammates' POVs">
+              <div className="seg" role="group" aria-label="Which clutch sizes to clip">
+                {CLUTCH_SIZES.map((c) => {
+                  const on = draft.clutchSizes.includes(c);
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      role="checkbox"
+                      aria-checked={on}
+                      onClick={() => set("clutchSizes", on ? draft.clutchSizes.filter((x) => x !== c) : CLUTCH_SIZES.filter((x) => x === c || draft.clutchSizes.includes(x)))}
+                    >
+                      {c}
+                    </button>
+                  );
+                })}
+              </div>
             </Row>
           )}
           {((draft.autoClip && draft.autoClipClutches) || draft.clipTeamClutches) && (

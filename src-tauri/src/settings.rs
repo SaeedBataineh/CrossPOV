@@ -114,6 +114,16 @@ pub struct CustomGame {
     pub name: String,
 }
 
+/// Every clutch size `clutch::clutches` can find.
+pub const CLUTCH_SIZES: [&str; 6] = ["1v2", "1v3", "1v4", "1v5", "2v4", "2v5"];
+
+impl Settings {
+    /// Whether clutches of this size ("1v3") are clipped.
+    pub fn clips_clutch(&self, c: &crate::clutch::Clutch) -> bool {
+        self.clutch_sizes.iter().any(|s| *s == c.label())
+    }
+}
+
 /// Missing fields (e.g. after an update adds a setting) fall back to defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -158,6 +168,9 @@ pub struct Settings {
     pub auto_clip_clutches: bool,
     /// Clutches (yours and teammates' POVs): only rounds your team won.
     pub clutch_won_only: bool,
+    /// Clutches (yours and teammates' POVs): which sizes to clip, as labels
+    /// like "1v3" or "2v5". All on by default.
+    pub clutch_sizes: Vec<String>,
     // Audio
     pub audio_mode: AudioMode,
     pub game_audio: bool,
@@ -242,6 +255,7 @@ impl Default for Settings {
             auto_clip_kills: vec![3, 4, 5],
             auto_clip_clutches: true,
             clutch_won_only: true,
+            clutch_sizes: CLUTCH_SIZES.iter().map(|s| s.to_string()).collect(),
             storage_limit_gb: 50,
             prune_oldest: true,
             start_with_windows: true,

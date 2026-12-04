@@ -252,7 +252,7 @@ pub fn multikills(m: &MatchSummary, me: &str, wanted: &[u32], start: u64) -> Vec
 pub fn moments(m: &MatchSummary, me: &str, settings: &Settings, start: u64) -> Vec<Moment> {
     let mut out = multikills(m, me, &settings.auto_clip_kills, start);
     if settings.auto_clip_clutches {
-        for c in crate::clutch::clutches(m, me, settings.clutch_won_only) {
+        for c in crate::clutch::clutches(m, me, settings.clutch_won_only).into_iter().filter(|c| settings.clips_clutch(c)) {
             let (from, to) = (start + c.start_ms, start + c.end_ms);
             match out.iter_mut().find(|x| x.round == c.round + 1) {
                 Some(x) => {

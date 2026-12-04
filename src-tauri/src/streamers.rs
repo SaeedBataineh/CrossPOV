@@ -261,6 +261,7 @@ pub fn windows(m: &MatchSummary, me: &str, them: &str, s: &Settings) -> Vec<Wind
 pub fn clutch_windows(m: &MatchSummary, me: &str, s: &Settings) -> Vec<Window> {
     crate::clutch::clutches(m, me, s.clutch_won_only)
         .into_iter()
+        .filter(|c| s.clips_clutch(c))
         .map(|c| Window { start: c.start_ms as f64 / 1000.0, end: c.end_ms as f64 / 1000.0, round: c.round, moment: Moment::Clutch, clutch: Some(c.label()) })
         .collect()
 }
@@ -1712,6 +1713,8 @@ mod tests {
         assert!(windows(&m, "me", "mate", &Settings { clip_team_clutches: false, ..s.clone() }).is_empty());
         m.rounds[0].winner = Some("Red".into());
         assert!(windows(&m, "me", "mate", &s).is_empty(), "lost: won-only by default");
-        assert_eq!(windows(&m, "me", "mate", &Settings { clutch_won_only: false, ..s }).len(), 1);
+        assert_eq!(windows(&m, "me", "mate", &Settings { clutch_won_only: false, ..s.clone() }).len(), 1);
+        m.rounds[0].winner = Some("Blue".into());
+        assert!(windows(&m, "me", "mate", &Settings { clutch_sizes: vec!["1v3".into(), "1v4".into()], ..s }).is_empty(), "1v2 turned off");
     }
 }
