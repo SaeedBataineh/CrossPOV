@@ -1,6 +1,6 @@
 [package]
 name = "crosspov"
-version = "1.0.11"
+version = "1.0.12"
 description = "CrossPOV desktop app"
 edition = "2021"
 publish = false

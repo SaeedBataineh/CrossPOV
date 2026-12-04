@@ -41,7 +41,7 @@ export function Sidebar({ page, update, onNavigate }: { page: Page; update: Upda
         <button
           type="button"
           className={`${item} mb-1 bg-[#3b9eff]/[0.14] text-[#6ab7ff] hover:bg-[#3b9eff]/[0.22] hover:text-white`}
-          title={`v${update.version} is ready. Installs by itself once your game is closed, or click to install now (CrossPOV restarts).`}
+          title={`v${update.version} is available. Click to install now (CrossPOV restarts), or it installs by itself once no game is open.`}
           onClick={() => void retryUpdate()}
         >
           <span className="relative">
