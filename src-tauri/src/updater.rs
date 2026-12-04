@@ -1,7 +1,8 @@
 //! Automatic updates. Every launch checks for a newer version and installs
-//! it before the app can be used; while the app sits in the tray it checks
-//! again every few hours and updates once VALORANT is closed, so nobody stays
-//! on an old version.
+//! it before the app can be used. While it runs it checks again every 10
+//! minutes; a new version shows the Update button in the sidebar right away
+//! and installs by itself once no game is open and CrossPOV isn't the window
+//! in front, so nobody stays on an old version.
 //!
 //! Releases are signed: the app only installs an update whose signature
 //! matches the public key in `tauri.conf.json`.
@@ -72,10 +73,10 @@ fn swap_exe(bytes: &[u8]) -> Result<PathBuf, String> {
 
 /// How often a running app looks for a new version. Closing the window only
 /// hides CrossPOV in the tray, so it can run for days: check often.
-const RECHECK: Duration = Duration::from_secs(30 * 60);
+const RECHECK: Duration = Duration::from_secs(10 * 60);
 /// After a check that couldn't reach the server (no internet yet), try again this soon.
 const RETRY_OFFLINE: Duration = Duration::from_secs(2 * 60);
-/// While VALORANT is open, how often to see whether it has closed.
+/// While an update waits (game open, or CrossPOV in front), how often to see whether it can go.
 const GAME_POLL: Duration = Duration::from_secs(60);
 /// A launch check that takes longer than this lets the user in (e.g. no internet).
 const CHECK_TIMEOUT: Duration = Duration::from_secs(12);
@@ -87,7 +88,8 @@ pub enum UpdateStatus {
     Checking,
     /// On the newest version (or the check couldn't run).
     UpToDate { offline: bool },
-    /// Found a newer version that waits for VALORANT to close.
+    /// Found a newer version. The sidebar shows an Update button; it installs by
+    /// itself once no game is open and CrossPOV isn't in front, or on a click.
     Waiting { version: String },
     /// Downloading; the UI is locked.
     Downloading { version: String, downloaded: u64, total: Option<u64> },
@@ -162,7 +164,7 @@ impl Updates {
                 match me.find(&app).await {
                     Ok(Some(update)) => {
                         me.set(&app, UpdateStatus::Waiting { version: update.version.clone() });
-                        while game_running() {
+                        while game_running() || window_in_front(&app) {
                             tokio_sleep(GAME_POLL).await;
                         }
                         me.install(&app, update).await;
@@ -286,6 +288,12 @@ impl Updates {
 
 async fn tokio_sleep(d: Duration) {
     let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
+}
+
+/// The user is looking at CrossPOV: don't restart it under them, the Update button is there.
+fn window_in_front(app: &AppHandle) -> bool {
+    app.get_webview_window(crate::MAIN_WINDOW)
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
 }
 
 fn game_running() -> bool {
