@@ -219,7 +219,8 @@ pub fn faststart_args(input: &Path, out: &Path) -> Vec<String> {
 
 /// Arguments that grab one small frame from a clip as its thumbnail.
 pub fn thumbnail_args(clip: &Path, out: &Path) -> Vec<String> {
-    let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-ss", "1", "-i"]
+    // One thread: a single frame doesn't need every core, and this often runs mid-game.
+    let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-filter_threads", "1", "-ss", "1", "-i"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -235,7 +236,7 @@ pub fn thumbnail_args(clip: &Path, out: &Path) -> Vec<String> {
 /// (up to 2 s earlier), and a saved replay isn't exactly the buffer's length,
 /// so where a clip's moments are is worked out from this, not from the ask.
 pub fn media_duration(ffmpeg: &Path, file: &Path) -> Option<f64> {
-    let out = Command::new(ffmpeg).arg("-hide_banner").arg("-i").arg(file).no_window().output().ok()?;
+    let out = Command::new(ffmpeg).arg("-hide_banner").arg("-i").arg(file).background().output().ok()?;
     parse_duration(&String::from_utf8_lossy(&out.stderr))
 }
 
