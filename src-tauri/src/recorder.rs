@@ -81,6 +81,10 @@ pub struct Recorder {
     /// The status last sent to the app's window: only changes are sent.
     sent: Arc<Mutex<Option<RecorderStatus>>>,
     ffmpeg: Arc<Mutex<Option<(PathBuf, VideoEncoder)>>>,
+    /// MP4 clips saved while a game was open, still with their index at the
+    /// end: rewritten (index first) once no game is open, so the full-file
+    /// copy never competes with the game for the disk.
+    pending_faststart: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 fn container_ext(c: Container) -> &'static str {
@@ -139,6 +143,30 @@ fn same_capture(a: Option<&crate::obs::Capture>, b: Option<&crate::obs::Capture>
     }
 }
 
+/// Rewrites an MP4 with its index first, keeping its name and its date (the
+/// date says when the clip ends, see `finish_clip`).
+fn faststart_in_place(ffmpeg: &Path, clip: &Path) -> Result<(), String> {
+    let modified = fs::metadata(clip).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+    let tmp = clip.with_extension("mp4.part");
+    let mut args = ffmpeg::faststart_args(clip, &tmp);
+    args.insert(args.len() - 1, "-f".into());
+    args.insert(args.len() - 1, "mp4".into());
+    let done = run_ffmpeg(ffmpeg, &args).and_then(|()| {
+        if fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0) == 0 {
+            return Err("empty copy".into());
+        }
+        fs::rename(&tmp, clip).map_err(|e| e.to_string())
+    });
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done?;
+    if let Ok(f) = fs::File::options().write(true).open(clip) {
+        let _ = f.set_modified(modified);
+    }
+    Ok(())
+}
+
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -149,7 +177,8 @@ fn run_ffmpeg(ffmpeg: &Path, args: &[String]) -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .no_window()
+        // Runs right after a clip, often mid-game: never ahead of the game.
+        .background()
         .output()
         .map_err(|e| e.to_string())?;
     if out.status.success() {
@@ -176,6 +205,7 @@ impl Recorder {
             listener: Arc::new(listener),
             sent: Arc::new(Mutex::new(None)),
             ffmpeg: Arc::new(Mutex::new(None)),
+            pending_faststart: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -210,6 +240,13 @@ impl Recorder {
     /// True while a game is being recorded (a clip can be saved).
     pub fn is_recording(&self) -> bool {
         self.lock().status.state == RecState::Recording
+    }
+
+    /// True while a real game (not the browser fallback) is open. Windows
+    /// pop-ups then stay away: one over a windowed-fullscreen game takes it
+    /// off its fast path and drops FPS for as long as it shows.
+    pub fn in_game(&self) -> bool {
+        self.lock().status.game.as_ref().is_some_and(|g| !g.is_browser())
     }
 
     pub fn set_hotkey_error(&self, err: Option<String>) {
@@ -290,6 +327,9 @@ impl Recorder {
             let settings = self.lock().settings.clone();
             let game = games::detect(&settings).or_else(|| always.then(Game::desktop));
             let playing = game.is_some();
+            if !game.as_ref().is_some_and(|g| !g.is_browser()) {
+                self.finish_pending_faststart();
+            }
             self.tick_obs(game, detected);
             thread::sleep(if playing { POLL } else { POLL_IDLE });
         }
@@ -462,17 +502,44 @@ impl Recorder {
 
     /// Saves the last `buffer_seconds` as a clip.
     pub fn save_clip(&self, clip_root: &Path) -> Result<ClipInfo, String> {
-        let (obs, settings, game) = {
+        let (obs, settings, game, in_game) = {
             let inner = self.lock();
             let obs = inner.obs.clone().filter(|_| inner.status.state == RecState::Recording);
-            (obs, inner.settings.clone(), inner.status.game.as_ref().map(|g| g.name.clone()))
+            let in_game = inner.status.game.as_ref().is_some_and(|g| !g.is_browser());
+            (obs, inner.settings.clone(), inner.status.game.as_ref().map(|g| g.name.clone()), in_game)
         };
         let obs = obs.ok_or("Not recording right now. Clips are saved while a game is open.")?;
-        self.save_obs_clip(clip_root, &obs, &settings, game.filter(|g| !g.is_empty()))
+        self.save_obs_clip(clip_root, &obs, &settings, game.filter(|g| !g.is_empty()), in_game)
+    }
+
+    /// Puts the index first in the MP4 clips saved during a game, now that
+    /// none is open. A clip open in the app can't be replaced yet: tried again
+    /// next time (the clip plays meanwhile, it just loads slower).
+    fn finish_pending_faststart(&self) {
+        let todo = std::mem::take(&mut *self.pending_faststart.lock().unwrap_or_else(|e| e.into_inner()));
+        if todo.is_empty() {
+            return;
+        }
+        let Some(ffmpeg_path) = self.ffmpeg_tools().map(|(p, _)| p) else {
+            self.pending_faststart.lock().unwrap_or_else(|e| e.into_inner()).extend(todo);
+            return;
+        };
+        let mut retry = Vec::new();
+        for clip in todo {
+            match faststart_in_place(&ffmpeg_path, &clip) {
+                Ok(()) => {}
+                Err(e) if clip.is_file() => {
+                    crate::trail(&format!("clip: index move for {} later ({e})", clip.display()));
+                    retry.push(clip);
+                }
+                Err(_) => {} // Deleted meanwhile.
+            }
+        }
+        self.pending_faststart.lock().unwrap_or_else(|e| e.into_inner()).extend(retry);
     }
 
     /// F9 while OBS records: OBS saves its replay buffer, which becomes the clip.
-    fn save_obs_clip(&self, clip_root: &Path, session: &Mutex<crate::obs::Obs>, settings: &Settings, game: Option<String>) -> Result<ClipInfo, String> {
+    fn save_obs_clip(&self, clip_root: &Path, session: &Mutex<crate::obs::Obs>, settings: &Settings, game: Option<String>, in_game: bool) -> Result<ClipInfo, String> {
         let ffmpeg_path = self.ffmpeg.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(p, _)| p.clone()).ok_or("FFmpeg not ready")?;
         // The replay ends now; its file is written (and copied) a moment later.
         let pressed = now_ms();
@@ -491,7 +558,10 @@ impl Recorder {
         // OBS writes an MP4's index at the end; the app's player loads clips in
         // pieces and stutters on that (VLC doesn't mind). Copy it into the
         // clip folder with the index first: no re-encoding, same picture.
+        // That reads and writes the whole file, so during a game it waits
+        // until the game closes (players reported FPS drops right after a clip).
         let moved = ext == "mp4"
+            && !in_game
             && run_ffmpeg(&ffmpeg_path, &ffmpeg::faststart_args(&saved, &out)).is_ok()
             && fs::metadata(&out).is_ok_and(|m| m.len() > 0);
         if moved {
@@ -500,6 +570,9 @@ impl Recorder {
             // The replay is in CrossPOV's own folder; the clip folder may be on another drive.
             fs::copy(&saved, &out).map_err(|e| format!("Could not save clip: {e}"))?;
             let _ = fs::remove_file(&saved);
+        }
+        if ext == "mp4" && !moved {
+            self.pending_faststart.lock().unwrap_or_else(|e| e.into_inner()).push(out.clone());
         }
         Ok(Self::finish_clip(clip_root, &out, &ffmpeg_path, settings, game, f64::from(settings.buffer_seconds), pressed))
     }
@@ -556,6 +629,31 @@ impl Recorder {
 mod tests {
     use super::*;
     use crate::settings::Resolution;
+
+    #[test]
+    #[ignore = "needs FFmpeg on PATH"]
+    fn faststart_in_place_keeps_name_and_date() {
+        let ff = ffmpeg::which(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }).expect("ffmpeg on PATH");
+        let dir = std::env::temp_dir().join(format!("crosspov-faststart-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("Clip.mp4");
+        let made = Command::new(&ff)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=10:duration=2", "-c:v", "mpeg4"])
+            .arg(&clip)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let date = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        fs::File::options().write(true).open(&clip).unwrap().set_modified(date).unwrap();
+        faststart_in_place(&ff, &clip).unwrap();
+        let bytes = fs::read(&clip).unwrap();
+        let moov = bytes.windows(4).position(|w| w == b"moov").unwrap();
+        let mdat = bytes.windows(4).position(|w| w == b"mdat").unwrap();
+        assert!(moov < mdat, "index first");
+        assert_eq!(fs::metadata(&clip).unwrap().modified().unwrap(), date);
+        assert!(!clip.with_extension("mp4.part").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn output_size_shrinks_to_the_chosen_height() {

@@ -299,7 +299,7 @@ pub fn kills_label(kills: u32) -> String {
 
 /// Where a file's own timestamps start (ffmpeg's "start: 0.000000").
 fn start_of(ffmpeg: &Path, file: &Path) -> f64 {
-    let out = Command::new(ffmpeg).arg("-hide_banner").arg("-i").arg(file).no_window().output();
+    let out = Command::new(ffmpeg).arg("-hide_banner").arg("-i").arg(file).background().output();
     let text = out.map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_default();
     text.split("start: ").nth(1).and_then(|s| s.split(',').next()).and_then(|s| s.trim().parse().ok()).unwrap_or(0.0)
 }
@@ -438,7 +438,7 @@ fn clip_moment(m: &MatchSummary, moment: &Moment, me: &str, agent: &str, pieces:
         args.extend(["-movflags", "+faststart"].iter().map(|s| s.to_string()));
     }
     args.push(out.to_string_lossy().into_owned());
-    let res = Command::new(ffmpeg).args(&args).no_window().output();
+    let res = Command::new(ffmpeg).args(&args).background().output();
     let _ = fs::remove_file(&list_file);
     let res = res.map_err(|e| e.to_string())?;
     if !res.status.success() || fs::metadata(&out).map(|m| m.len()).unwrap_or(0) == 0 {
@@ -449,7 +449,7 @@ fn clip_moment(m: &MatchSummary, moment: &Moment, me: &str, agent: &str, pieces:
     if let Some(d) = thumb.parent() {
         let _ = fs::create_dir_all(d);
     }
-    let _ = Command::new(ffmpeg).args(ffmpeg::thumbnail_args(&out, &thumb)).no_window().output();
+    let _ = Command::new(ffmpeg).args(ffmpeg::thumbnail_args(&out, &thumb)).background().output();
     // Cut without re-encoding, the clip starts at the keyframe before
     // `start_ms` (up to 2 s earlier) and ends at `end_ms`: its real length
     // says where it starts, so the editor's kill marks land on the kills.

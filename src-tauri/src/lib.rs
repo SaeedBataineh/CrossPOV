@@ -125,7 +125,7 @@ fn auto_clip_after(app: &AppHandle, m: matches::MatchSummary) {
         for clip in &made {
             let _ = app.emit("clip-saved", clip);
         }
-        if !made.is_empty() && settings.notifications {
+        if !made.is_empty() && settings.notifications && !state.recorder.in_game() {
             let what: Vec<String> = made.iter().map(|c| c.moment.clone().unwrap_or_else(|| autoclip::kills_label(c.kills.unwrap_or(0)))).collect();
             let _ = app.notification().builder().title("Auto-clips saved").body(format!("{} on {}", what.join(", "), m.map)).show();
         }
@@ -239,11 +239,13 @@ fn save_clip_async(app: &AppHandle) {
         if settings.clip_sound && state.recorder.is_recording() {
             win_audio::beep();
         }
+        // The beep already says it worked: no pop-up over the game too.
+        let beeped = cfg!(windows) && settings.clip_sound && state.recorder.in_game();
         let result = state.recorder.save_clip(&clip_folder(&app, &settings));
         match &result {
             Ok(clip) => {
                 let _ = app.emit("clip-saved", clip);
-                if settings.notifications {
+                if settings.notifications && !beeped {
                     let _ = app.notification().builder().title("Clip saved").body(&clip.name).show();
                 }
             }
@@ -1087,7 +1089,8 @@ pub fn run() {
                     let _ = streamer_events.emit("streamers-updated", state);
                     if let Some(clip) = clip {
                         let _ = streamer_events.emit("clip-saved", clip);
-                        let notify = streamer_events.state::<AppState>().get().notifications;
+                        let state = streamer_events.state::<AppState>();
+                        let notify = state.get().notifications && !state.recorder.in_game();
                         if notify {
                             let who = clip.streamer.clone().unwrap_or_default();
                             let _ = streamer_events
