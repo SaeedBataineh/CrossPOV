@@ -28,6 +28,9 @@ interface CustomGame {
   name: string;
 }
 
+/** Every clutch size the app can find, smallest first. */
+export const CLUTCH_SIZES = ["1v2", "1v3", "1v4", "1v5", "2v4", "2v5"];
+
 export interface Settings {
   // Account
   /** "Name#TAG", used only to look up your own matches. */
@@ -62,6 +65,8 @@ export interface Settings {
   autoClipClutches: boolean;
   /** Clutches (yours and teammates' POVs): only rounds your team won. */
   clutchWonOnly: boolean;
+  /** Clutches (yours and teammates' POVs): which sizes to clip, e.g. "1v3". */
+  clutchSizes: string[];
   // Audio
   audioMode: AudioMode;
   gameAudio: boolean;
@@ -119,6 +124,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoClipKills: [3, 4, 5],
   autoClipClutches: true,
   clutchWonOnly: true,
+  clutchSizes: [...CLUTCH_SIZES],
   audioMode: "game",
   gameAudio: true,
   gameVolume: 100,

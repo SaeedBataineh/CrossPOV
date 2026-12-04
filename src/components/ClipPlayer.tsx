@@ -430,13 +430,22 @@ export function PlayerControls({
       if (k === "b" && !bookmarkKey) return;
       const f = act[k];
       if (!f) return;
-      // A focused button already handles Space itself.
-      if (k === " " && el?.closest("button")) return;
+      // Space only plays/pauses: preventDefault also stops a focused button
+      // from clicking and the page from scrolling.
       e.preventDefault();
-      f();
+      if (!e.repeat || k !== " ") f();
+    };
+    // A focused button clicks on Space's keyup; Space is the player's here.
+    const up = (e: KeyboardEvent) => {
+      const el = e.target instanceof Element ? e.target : null;
+      if (e.key === " " && !el?.closest("input, textarea, select, [contenteditable='true'], [role='listbox']")) e.preventDefault();
     };
     window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    window.addEventListener("keyup", up, true);
+    return () => {
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("keyup", up, true);
+    };
   }, [video, toggle, seek, jump, now, step, jumpMarker, fullscreen, bookmark, zoomBy, canTrim, startCut, setStart, setEnd, help, bookmarkKey]);
 
   // Wheel: Ctrl+wheel zooms at the pointer; the wheel pans while zoomed.
