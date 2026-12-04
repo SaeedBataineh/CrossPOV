@@ -638,7 +638,9 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let clip = dir.join("Clip.mp4");
         let made = Command::new(&ff)
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=10:duration=2", "-c:v", "mpeg4"])
+            // The bundled FFmpeg only has testsrc2 and hardware/Media Foundation encoders.
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=10:duration=2", "-vf", "format=nv12"])
+            .args(["-c:v", if cfg!(windows) { "h264_mf" } else { "mpeg4" }])
             .arg(&clip)
             .status()
             .unwrap();
