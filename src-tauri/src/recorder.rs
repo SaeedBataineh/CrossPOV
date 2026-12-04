@@ -631,9 +631,9 @@ mod tests {
     use crate::settings::Resolution;
 
     #[test]
-    #[ignore = "needs FFmpeg on PATH"]
+    #[ignore = "needs FFmpeg"]
     fn faststart_in_place_keeps_name_and_date() {
-        let ff = ffmpeg::which(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }).expect("ffmpeg on PATH");
+        let ff = ffmpeg::locate().expect("FFmpeg (CROSSPOV_FFMPEG or PATH)");
         let dir = std::env::temp_dir().join(format!("crosspov-faststart-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let clip = dir.join("Clip.mp4");
