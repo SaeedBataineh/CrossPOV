@@ -134,6 +134,47 @@ fn auto_clip_after(app: &AppHandle, m: matches::MatchSummary) {
     });
 }
 
+/// Keeps the clip list live: clips another app drops into the clip folder
+/// (or removes from it) show up without restarting. Every few seconds it
+/// compares the folder with the last look and tells the UI when it changed.
+/// Clips with no thumbnail get one once they've stopped growing, one at a
+/// time and never while a game is open.
+fn watch_clip_folder(app: &AppHandle) {
+    let app = app.clone();
+    let _ = std::thread::Builder::new().name("clip-folder".into()).spawn(move || {
+        let mut last: Option<(PathBuf, Vec<(PathBuf, u64, u64)>)> = None;
+        let mut tried = std::collections::HashSet::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let Some(state) = app.try_state::<AppState>() else { continue };
+            let root = clip_folder(&app, &state.get());
+            let now = clips::snapshot(&root);
+            let prev = last.as_ref().filter(|(r, _)| *r == root).map(|(_, s)| s);
+            if let Some(prev) = prev {
+                if *prev != now {
+                    let _ = app.emit("clips-changed", ());
+                } else if !state.recorder.in_game() {
+                    // Unchanged since the last look, so nothing is still being written.
+                    let missing = now.iter().map(|(p, _, _)| p).find(|p| !tried.contains(*p) && !clips::thumb_path(&root, p).is_file()).cloned();
+                    if let (Some(clip), Some((ff, _))) = (missing, state.recorder.ffmpeg_tools()) {
+                        tried.insert(clip.clone());
+                        let thumb = clips::thumb_path(&root, &clip);
+                        if let Some(d) = thumb.parent() {
+                            let _ = std::fs::create_dir_all(d);
+                        }
+                        use ffmpeg::NoWindow as _;
+                        let made = std::process::Command::new(&ff).args(ffmpeg::thumbnail_args(&clip, &thumb)).background().output();
+                        if made.is_ok() && thumb.is_file() {
+                            let _ = app.emit("clips-changed", ());
+                        }
+                    }
+                }
+            }
+            last = Some((root, now));
+        }
+    });
+}
+
 fn get_tools_then_record(recorder: &Recorder) {
     loop {
         recorder.show_tools_status("Downloading recording tools (one time only)…".into(), false);
@@ -1118,6 +1159,7 @@ pub fn run() {
             let _ = std::thread::Builder::new().name("start-menu".into()).spawn(start_menu::ensure_shortcut);
             watcher.spawn();
             streamer_worker.spawn();
+            watch_clip_folder(&handle);
             apply_hotkey(&handle, &hotkey);
             if tools::missing().is_empty() {
                 prepare_obs_in_background();
