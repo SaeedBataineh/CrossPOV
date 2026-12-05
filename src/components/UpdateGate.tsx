@@ -4,19 +4,62 @@ import { Logo } from "./Icons";
 
 const mb = (n: number) => `${(n / 1024 ** 2).toFixed(1)} MB`;
 
+/** The startup check gives up on its own after 20 s; past this the screen lets the user in anyway. */
+const CHECKING_MAX_MS = 30_000;
+
 /** Live update state from the backend. */
 export function useUpdateStatus(): UpdateStatus | null {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   useEffect(() => {
     let alive = true;
     let off: (() => void) | undefined;
-    updateStatus().then((s) => alive && setStatus(s), () => alive && setStatus({ state: "upToDate", offline: true }));
-    onUpdateStatus(setStatus).then((u) => (alive ? (off = u) : u()));
+    let gotEvent = false;
+    const ask = () =>
+      updateStatus().then(
+        // An event that arrived while this call was in flight is newer: keep it.
+        (s) => alive && setStatus((prev) => (gotEvent && prev ? prev : s)),
+        () => alive && setStatus({ state: "upToDate", offline: true }),
+      );
+    // Listen first, then ask, so a result emitted in between can't be missed.
+    onUpdateStatus((s) => {
+      gotEvent = true;
+      setStatus(s);
+    }).then(
+      (u) => {
+        if (alive) off = u;
+        else u();
+        if (alive) void ask();
+      },
+      () => alive && void ask(),
+    );
     return () => {
       alive = false;
       off?.();
     };
   }, []);
+
+  // While it says "checking", keep asking the backend (in case an event was
+  // still missed) and never keep the user out for more than CHECKING_MAX_MS.
+  const checking = status?.state === "checking";
+  useEffect(() => {
+    if (!checking) return;
+    let alive = true;
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      if (Date.now() - started > CHECKING_MAX_MS) {
+        setStatus((s) => (s?.state === "checking" ? { state: "upToDate", offline: true } : s));
+        return;
+      }
+      updateStatus().then(
+        (s) => alive && setStatus((prev) => (prev?.state === "checking" ? s : prev)),
+        () => {},
+      );
+    }, 1500);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [checking]);
   return status;
 }
 

@@ -750,7 +750,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crosspov"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "cpal",
  "png",
@@ -768,6 +768,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "time",
+ "tokio",
  "ureq",
  "webview2-com",
  "windows",
