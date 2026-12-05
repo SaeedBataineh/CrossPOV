@@ -80,6 +80,10 @@ const RETRY_OFFLINE: Duration = Duration::from_secs(2 * 60);
 const GAME_POLL: Duration = Duration::from_secs(60);
 /// A launch check that takes longer than this lets the user in (e.g. no internet).
 const CHECK_TIMEOUT: Duration = Duration::from_secs(12);
+/// Hard cap on a whole check (building the updater, DNS, TLS, reading latest.json).
+/// The HTTP timeout above doesn't cover every step, and a check that never
+/// returns would leave the "Checking for updates" screen up for good.
+const CHECK_DEADLINE: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", tag = "state")]
@@ -220,6 +224,13 @@ impl Updates {
     }
 
     async fn find(&self, app: &AppHandle) -> Result<Option<Update>, String> {
+        match tokio::time::timeout(CHECK_DEADLINE, self.find_inner(app)).await {
+            Ok(result) => result,
+            Err(_) => Err(format!("no answer from the update server after {}s", CHECK_DEADLINE.as_secs())),
+        }
+    }
+
+    async fn find_inner(&self, app: &AppHandle) -> Result<Option<Update>, String> {
         let recorder = app.state::<crate::AppState>().recorder.clone();
         let mut builder = app.updater_builder().timeout(CHECK_TIMEOUT);
         if crate::tools::EMBEDDED {
