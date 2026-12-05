@@ -131,6 +131,25 @@ fn modified_ms(meta: &fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
+/// What the clip folders hold, cheaply: each video's path, size and date,
+/// sorted. When this changes, the clip list is out of date (a clip was added
+/// by another app, removed in Explorer, or is still being written).
+pub fn snapshot(root: &Path) -> Vec<(PathBuf, u64, u64)> {
+    let mut out = Vec::new();
+    for dir in [MY_CLIPS, STREAMER_CLIPS] {
+        let Ok(entries) = fs::read_dir(root.join(dir)) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_file() && is_video(&path) {
+                out.push((path, meta.len(), modified_ms(&meta)));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 /// All clips, newest first.
 pub fn list(root: &Path) -> Vec<ClipInfo> {
     let mut out = Vec::new();
@@ -364,6 +383,23 @@ mod tests {
         assert_eq!(plain_path(Path::new(r"\\?\C:\Videos\Clip.mp4")), PathBuf::from(r"C:\Videos\Clip.mp4"));
         assert_eq!(plain_path(Path::new(r"\\?\UNC\nas\clips\a.mp4")), PathBuf::from(r"\\nas\clips\a.mp4"));
         assert_eq!(plain_path(Path::new("/home/a.mp4")), PathBuf::from("/home/a.mp4"));
+    }
+
+    #[test]
+    fn snapshot_sees_videos_added_by_other_apps() {
+        let root = temp_root("snapshot");
+        let before = snapshot(&root);
+        assert!(before.is_empty());
+        fs::write(root.join(MY_CLIPS).join("notes.txt"), b"x").unwrap();
+        assert_eq!(snapshot(&root), before, "non-videos don't count");
+        let clip = root.join(MY_CLIPS).join("Medal Clip.MP4");
+        fs::write(&clip, b"x").unwrap();
+        let after = snapshot(&root);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].0, clip);
+        fs::write(&clip, b"xyz").unwrap();
+        assert_ne!(snapshot(&root), after, "a clip still being written changes it");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
