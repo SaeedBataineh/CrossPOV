@@ -219,7 +219,10 @@ export function PlayerControls({
   /** Puts the playhead and the time readouts at `t`, straight on the DOM. */
   const place = useCallback(
     (t: number) => {
-      const x = xOf(t);
+      let x = xOf(t);
+      // While cutting, the 2px line sits just inside the cut, flush against a handle at either edge.
+      const r = trimRef.current;
+      if (r) x = Math.max(xOf(r.start) + 1, Math.min(x, xOf(r.end) - 1));
       const h = head.current;
       if (h) {
         h.style.transform = `translateX(${x}px)`;
