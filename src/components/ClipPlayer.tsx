@@ -210,6 +210,12 @@ export function PlayerControls({
 
   const xOf = useCallback((t: number, v: View = viewRef.current, w = widthRef.current) => ((t - v.start) / (v.span || 1)) * w, []);
 
+  /** While cutting, the playhead stays inside the part to keep. */
+  const inCut = useCallback((t: number) => {
+    const r = trimRef.current;
+    return r ? Math.max(r.start, Math.min(t, r.end)) : t;
+  }, []);
+
   /** Puts the playhead and the time readouts at `t`, straight on the DOM. */
   const place = useCallback(
     (t: number) => {
@@ -242,7 +248,7 @@ export function PlayerControls({
       const r = trimRef.current;
       if (r && !v.paused && prev < r.end && now >= r.end) v.pause();
       prev = now;
-      const t = seeker.current?.time ?? now;
+      const t = inCut(seeker.current?.time ?? now);
       if (!v.paused && !drag.current) {
         const vw = viewRef.current;
         const next = follow(vw, t, durRef.current);
@@ -255,13 +261,13 @@ export function PlayerControls({
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [video, place]);
+  }, [video, place, inCut]);
 
   // Re-place it when the view moves.
   useLayoutEffect(() => {
     const v = video.current;
-    if (v) place(seeker.current?.time ?? v.currentTime);
-  }, [view, width, dur, place, video]);
+    if (v) place(inCut(seeker.current?.time ?? v.currentTime));
+  }, [view, width, dur, place, video, inCut, trim]);
 
   // The ruler: ticks that fit the zoom.
   useLayoutEffect(() => {
@@ -303,25 +309,31 @@ export function PlayerControls({
     (t: number) => {
       const s = seeker.current;
       const d = durRef.current;
-      const to = Math.max(0, Math.min(t, d > 0 ? d - 0.001 : t));
+      const to = Math.max(0, Math.min(inCut(t), d > 0 ? d - 0.001 : t));
       if (s) s.seek(to);
       else if (video.current) video.current.currentTime = to;
       // Keep the playhead on screen when zoomed.
       setView((v) => follow(v, to, d));
     },
-    [video],
+    [video, inCut],
   );
+  // A new cut that leaves the playhead outside it pulls the playhead in.
+  useEffect(() => {
+    if (!trim || drag.current) return;
+    const t = seeker.current?.time ?? video.current?.currentTime;
+    if (t != null && (t < trim.start || t > trim.end)) seek(t);
+  }, [trim, seek, video]);
   /** Skips: instant on screen, exact once they stop (see Seeker.jump). */
   const jump = useCallback(
     (t: number) => {
       const s = seeker.current;
       const d = durRef.current;
-      const to = Math.max(0, Math.min(t, d > 0 ? d - 0.001 : t));
+      const to = Math.max(0, Math.min(inCut(t), d > 0 ? d - 0.001 : t));
       if (s) s.jump(to);
       else if (video.current) video.current.currentTime = to;
       setView((v) => follow(v, to, d));
     },
-    [video],
+    [video, inCut],
   );
   const toggle = useCallback(() => {
     const v = video.current;
@@ -541,7 +553,7 @@ export function PlayerControls({
     }
     const s = seeker.current;
     if (what === "seek") {
-      s?.scrub(t);
+      s?.scrub(inCut(t));
       return;
     }
     const cur = trimRef.current ?? { start: 0, end: durRef.current };
@@ -755,13 +767,15 @@ export function PlayerControls({
               <div
                 className="tl-sel"
                 style={{
-                  left: x(shownTrim?.start ?? 0),
-                  width: Math.max(0, x(shownTrim?.end ?? dur) - x(shownTrim?.start ?? 0)),
+                  // Zoomed in, an edge off screen is pinned just past the strip (and its handle hidden).
+                  left: Math.max(-4, x(shownTrim?.start ?? 0)),
+                  width: Math.max(0, Math.min(width + 4, x(shownTrim?.end ?? dur)) - Math.max(-4, x(shownTrim?.start ?? 0))),
                 }}
               >
                 <button
                   type="button"
                   className="tl-handle start"
+                  hidden={x(shownTrim?.start ?? 0) < -4}
                   onPointerDown={down("start")}
                   aria-label={shownTrim ? `Cut start ${fine(shownTrim.start)}` : "Drag to cut the start"}
                   title="Drag: where the cut starts (I)"
@@ -769,6 +783,7 @@ export function PlayerControls({
                 <button
                   type="button"
                   className="tl-handle end"
+                  hidden={x(shownTrim?.end ?? dur) > width + 4}
                   onPointerDown={down("end")}
                   aria-label={shownTrim ? `Cut end ${fine(shownTrim.end)}` : "Drag to cut the end"}
                   title="Drag: where the cut ends (O)"

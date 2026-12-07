@@ -965,9 +965,14 @@ button, a, [role="tab"] { -webkit-tap-highlight-color: transparent; touch-action
 .tl-dim:first-of-type { border-radius: 8px 0 0 8px; }
 .tl-sel { position: absolute; top: -3px; bottom: -3px; box-sizing: border-box; border: 2px solid rgba(255, 255, 255, 0.2); border-radius: 10px; pointer-events: none; transition: border-color 0.15s ease-out; }
 .tl.cutting .tl-sel { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(59, 158, 255, 0.16); }
-.tl-handle { position: absolute; top: -2px; bottom: -2px; width: 14px; padding: 0; border: 0; background: rgba(255, 255, 255, 0.2); cursor: ew-resize; pointer-events: auto; transition: background-color 0.15s ease-out; }
-.tl-handle.start { left: -2px; border-radius: 9px 0 0 9px; }
-.tl-handle.end { right: -2px; border-radius: 0 9px 9px 0; }
+/* The handles sit just outside the part to keep, so they never bunch up on a
+   short cut and the playhead (kept inside the cut) never runs over them. The
+   player's 14px side padding leaves room for them at either end of the clip. */
+.tl-sel { z-index: 7; border-radius: 3px; }
+.tl-handle[hidden] { display: none; }
+.tl-handle { position: absolute; top: -2px; bottom: -2px; width: 12px; padding: 0; border: 0; background: rgba(255, 255, 255, 0.2); cursor: ew-resize; pointer-events: auto; transition: background-color 0.15s ease-out; }
+.tl-handle.start { right: calc(100% - 2px); border-radius: 9px 0 0 9px; }
+.tl-handle.end { left: calc(100% - 2px); border-radius: 0 9px 9px 0; }
 .tl-handle::after { content: ""; position: absolute; left: 50%; top: 50%; width: 3px; height: 20px; margin: -10px 0 0 -1.5px; border-radius: 2px; background: rgba(0, 0, 0, 0.5); }
 .tl-handle:hover { background: rgba(255, 255, 255, 0.4); }
 .tl.cutting .tl-handle { background: var(--accent); }
