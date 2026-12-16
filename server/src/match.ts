@@ -91,6 +91,11 @@ export function isSkippedMode(mode: string | null | undefined): boolean {
   return m.includes("deathmatch") || m === "hurm" || m.includes("skirmish");
 }
 
+/** Whether a HenrikDev match is skipped: by queue, or Skirmish played as a "Custom Game" on its "Skirmish A/B/C" maps. */
+export function isSkippedMatch(meta: HMatch["metadata"]): boolean {
+  return isSkippedMode(meta?.queue?.id) || isSkippedMode(meta?.queue?.name) || isSkippedMode(meta?.map?.name);
+}
+
 /** Converts a HenrikDev v4 match into a MatchSummary. Throws if it has no id. */
 export function fromHenrikV4(m: HMatch): MatchSummary {
   const meta = m.metadata ?? {};

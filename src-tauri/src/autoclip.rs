@@ -325,6 +325,10 @@ fn cut_list(pieces: &[Piece], from: u64, to: u64, start_of: &mut dyn FnMut(&Path
 /// After a match: clips your multikills, names your hotkey clips from it,
 /// and deletes the pieces it no longer needs. Returns the new clips.
 pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root: &Path, ffmpeg: &Path) -> Vec<ClipInfo> {
+    // Deathmatch, Team Deathmatch and Skirmish are never clipped.
+    if crate::matches::is_skipped(m) {
+        return Vec::new();
+    }
     let Some(me) = find_me(m, &settings.riot_id) else { return Vec::new() };
     let (me_id, agent) = (me.puuid.clone(), me.agent.clone());
     let existing = clips::list(clip_root);

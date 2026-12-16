@@ -188,6 +188,12 @@ pub fn is_skipped_mode(mode: &str) -> bool {
     m.contains("deathmatch") || m == "hurm" || m.contains("skirmish")
 }
 
+/// Whether a match is one of those. Skirmish is also played as a "Custom Game"
+/// on its own maps ("Skirmish A", ...), so the map name counts too.
+pub fn is_skipped(m: &MatchSummary) -> bool {
+    is_skipped_mode(&m.mode) || m.map.to_lowercase().contains("skirmish")
+}
+
 /// Whether two Riot IDs are the same account as typed ("Name#TAG", any case, spaces around ignored).
 pub fn same_riot_id(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
@@ -252,7 +258,7 @@ impl MatchStore {
     /// Newest first. Deathmatches and skirmishes saved by older versions are left out.
     pub fn list(&self) -> Vec<MatchSummary> {
         let mut out = self.list_all();
-        out.retain(|m| !is_skipped_mode(&m.mode));
+        out.retain(|m| !is_skipped(m));
         out
     }
 
@@ -283,7 +289,7 @@ impl MatchStore {
             let _ = fs::remove_file(self.path(&old.id));
         }
         // Deathmatches and skirmishes saved by older versions go too.
-        for old in self.list_all().into_iter().filter(|m| is_skipped_mode(&m.mode)) {
+        for old in self.list_all().into_iter().filter(|m| is_skipped(m)) {
             let _ = fs::remove_file(self.path(&old.id));
         }
     }
@@ -393,7 +399,7 @@ impl MatchWatcher {
         };
         (self.listener)(MatchEvent::Status(status));
         let mut m = result?;
-        if is_skipped_mode(&m.mode) {
+        if is_skipped(&m) {
             return Ok(None);
         }
         if !self.store.has(&m.id) {
@@ -574,6 +580,19 @@ mod tests {
         assert_eq!(store.list().len(), 1);
         assert!(!dir.join("old-skirmish.json").exists(), "removed on the next save");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn skirmish_as_a_custom_game_is_skipped() {
+        // How VALORANT reports Skirmish: a "Custom Game" on a "Skirmish A/B/C" map.
+        let mut m = serde_json::from_str::<LatestResponse>(SAMPLE).unwrap().match_;
+        m.mode = "Custom Game".into();
+        m.map = "Skirmish A".into();
+        assert!(is_skipped(&m));
+        m.map = "Ascent".into();
+        assert!(!is_skipped(&m), "other custom games are still clipped");
+        m.mode = "Competitive".into();
+        assert!(!is_skipped(&m));
     }
 
     #[test]
