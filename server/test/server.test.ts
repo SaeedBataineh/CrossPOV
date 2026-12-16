@@ -103,7 +103,9 @@ test("latest-match calls HenrikDev with the key and returns a summary", async ()
 
 test("latest-match skips deathmatches and skirmishes played after a real match", async () => {
   const dm = (id: string, queue: { id: string; name: string }) => ({ ...SAMPLE, metadata: { ...SAMPLE.metadata, match_id: id, queue } });
-  const data = [dm("dm-1", { id: "deathmatch", name: "Deathmatch" }), dm("tdm-1", { id: "hurm", name: "Team Deathmatch" }), dm("sk-1", { id: "skirmish", name: "Skirmish" }), SAMPLE];
+  // Skirmish as VALORANT reports it: a custom game on a "Skirmish A" map.
+  const sk = { ...SAMPLE, metadata: { ...SAMPLE.metadata, match_id: "sk-2", queue: { id: "", name: "Custom Game" }, map: { name: "Skirmish A" } } };
+  const data = [dm("dm-1", { id: "deathmatch", name: "Deathmatch" }), dm("tdm-1", { id: "hurm", name: "Team Deathmatch" }), dm("sk-1", { id: "skirmish", name: "Skirmish" }), sk, SAMPLE];
   const r = await call("/api/latest-match?region=eu&name=a&tag=b", () => Response.json({ status: 200, data }));
   assert.equal((r.body.match as { id: string }).id, MATCH_ID);
   const only = await call("/api/latest-match?region=eu&name=c&tag=d", () => Response.json({ status: 200, data: [data[0]] }));
