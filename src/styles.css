@@ -240,7 +240,7 @@ select.input { padding-right: 6px; }
 .toast { max-width: 380px; padding: 12px 16px; border-radius: 8px; background: var(--raised); color: var(--text); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); }
 
 /* ---------- Audio mixer ---------- */
-.mixer-row { display: grid; grid-template-columns: minmax(150px, 1.2fr) minmax(170px, 1fr) 90px 130px; gap: 14px; align-items: center; padding: 12px 18px; border-bottom: 1px solid var(--row); }
+.mixer-row { display: grid; grid-template-columns: minmax(150px, 1.2fr) minmax(170px, 1fr) 90px 184px; gap: 14px; align-items: center; padding: 12px 18px; border-bottom: 1px solid var(--row); }
 .mixer-row:last-child { border-bottom: 0; }
 .mixer-row.head { padding: 8px 18px; font-size: 12.5px; color: var(--muted); }
 .src-ic.app-ic { border: 0; background: none; object-fit: contain; padding: 2px; }
@@ -845,6 +845,7 @@ button, a, [role="tab"] { -webkit-tap-highlight-color: transparent; touch-action
 .src-ic.app-ic { padding: 0; border-radius: 6px; }
 /* Mixer: the slider fills its column instead of pushing "100%" into the next one. */
 .mixer-row .volume { min-width: 0; }
+.mixer-extra { flex: none; width: 24px; display: inline-flex; justify-content: center; }
 .mixer-row .volume input { width: auto; flex: 1; min-width: 0; }
 
 /* ================= QoL pass ================= */
@@ -1061,3 +1062,35 @@ button, a, [role="tab"] { -webkit-tap-highlight-color: transparent; touch-action
 .advanced > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-2); list-style: revert; padding: 4px 0; }
 .advanced > summary:hover { color: var(--text); }
 .advanced[open] > summary { margin-bottom: 8px; }
+
+/* ---------- Clip page: the player takes the whole width ----------
+   No sidebar: the streamer's details sit in a row under the player and
+   "Open in your video player" is an icon in the header. */
+.viewer { max-width: none; }
+.other-side { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+
+/* ---------- Fullscreen: a plain video player ----------
+   The video fills the screen; a seek bar and the basics float over its bottom
+   edge and fade out (with the pointer) while it plays untouched. */
+.player-wrap:fullscreen { position: relative; padding: 0; gap: 0; }
+.player-wrap:fullscreen > .video-stage { flex: 1 1 0; }
+.player-wrap:fullscreen > .video-stage > .video-box { border-radius: 0; }
+.player-wrap:fullscreen .video-box .tag { display: none; }
+.player-wrap:fullscreen > .pc.fs { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; padding: 48px 24px 14px; border: 0; border-radius: 0; background: linear-gradient(to bottom, transparent, rgba(0, 0, 0, 0.78)); transition: opacity 0.25s ease-out; }
+.pc.fs > .pc-bar, .pc.fs > .tl, .pc.fs > .tl-scroll { display: none; }
+.pc.fs.idle { opacity: 0; }
+.player-wrap.fs-idle, .player-wrap.fs-idle video { cursor: none; }
+.fs-controls { display: flex; flex-direction: column; gap: 6px; }
+.fs-seek { position: relative; height: 16px; display: flex; align-items: center; cursor: pointer; touch-action: none; }
+.fs-track { position: relative; width: 100%; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.25); transition: height 0.12s ease-out; }
+.fs-seek:hover .fs-track, .pc.fs.dragging .fs-track { height: 6px; }
+.fs-fill { position: relative; height: 100%; width: 0; border-radius: 2px; background: var(--accent); }
+.fs-knob { position: absolute; right: -7px; top: 50%; width: 14px; height: 14px; margin-top: -7px; border-radius: 50%; background: var(--accent); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5); transform: scale(0); transition: transform 0.12s ease-out; }
+.fs-seek:hover .fs-knob, .pc.fs.dragging .fs-knob { transform: scale(1); }
+.fs-bar { display: flex; align-items: center; gap: 6px; }
+.fs-bar .pc-btn { color: #fff; }
+.fs-bar .pc-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+.fs-time { margin-left: 6px; font: 500 13px/1 var(--mono); color: #fff; font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) {
+  .player-wrap:fullscreen > .pc.fs, .fs-track, .fs-knob { transition: none; }
+}

@@ -52,8 +52,9 @@ function Channel({
       <span className="m tiny muted">{on ? "recorded" : "not recorded"}</span>
       <span className="row" style={{ justifyContent: "flex-end" }}>
         <Toggle label={`Record ${name}`} checked={on} onChange={onToggle} />
-        <span className="pill" style={{ height: 22, padding: "0 6px" }} title="Audio track in the clip file. Most video editors (and phones) only play track 1.">{on ? track : "—"}</span>
-        {extra}
+        <span className="pill" style={{ height: 22, padding: "0 6px", minWidth: 56, justifyContent: "center" }} title="Audio track in the clip file. Most video editors (and phones) only play track 1.">{on ? track : "—"}</span>
+        {/* Every row keeps the remove button's slot, so the toggles line up. */}
+        <span className="mixer-extra">{extra}</span>
       </span>
     </div>
   );
