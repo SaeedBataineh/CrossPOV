@@ -184,7 +184,7 @@ impl Moment {
     /// For the file name and log: "3K", "1v3", "1v4_ACE".
     pub fn label(&self) -> String {
         match (&self.clutch, self.kills) {
-            (Some(c), k) if k >= 2 => format!("{c}_{}", kills_label(k)),
+            (Some(c), k) if k >= 2 => format!("{c} {}", kills_label(k)),
             (Some(c), _) => c.clone(),
             (None, k) => kills_label(k),
         }
@@ -638,10 +638,10 @@ fn clip_moment(m: &MatchSummary, moment: &Moment, me: &str, agent: &str, pieces:
     let when = time::OffsetDateTime::from_unix_timestamp((moment.start_ms / 1000) as i64)
         .ok()
         .map(|t| t.to_offset(time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)))
-        .and_then(|t| t.format(time::macros::format_description!("[year]-[month]-[day]_[hour]-[minute]-[second]")).ok())
+        .and_then(|t| t.format(time::macros::format_description!("[year]-[month]-[day]")).ok())
         .unwrap_or_default();
     let ext = if settings.format == Container::Mkv { "mkv" } else { "mp4" };
-    let out = dir.join(format!("Clip_{when}_R{}_{}.{ext}", moment.round, moment.label()));
+    let out = clip_file(clip_root, &dir, &format!("Clip {when} R{} {}", moment.round, moment.label()), ext);
     let list_file = dir.join(format!(".autoclip-{}.txt", std::process::id()));
     fs::write(&list_file, list).map_err(|e| e.to_string())?;
     let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"].iter().map(|s| s.to_string()).collect();
@@ -688,6 +688,20 @@ fn clip_moment(m: &MatchSummary, moment: &Moment, me: &str, agent: &str, pieces:
     clips::info(clip_root, &out, ClipKind::Mine).ok_or_else(|| "the clip wasn't saved".into())
 }
 
+/// "Clip 2026-12-17 R7 3K.mp4" in `dir`, or "Clip 2026-12-17 R7 3K (2).mp4"
+/// when that name (or its thumbnail and details, which go by name) is taken,
+/// e.g. by round 7 of an earlier match that day.
+fn clip_file(clip_root: &Path, dir: &Path, name: &str, ext: &str) -> PathBuf {
+    let taken = |p: &Path| p.exists() || clips::meta_path(clip_root, p).exists() || clips::thumb_path(clip_root, p).exists();
+    let mut out = dir.join(format!("{name}.{ext}"));
+    let mut n = 2;
+    while taken(&out) {
+        out = dir.join(format!("{name} ({n}).{ext}"));
+        n += 1;
+    }
+    out
+}
+
 /// Your hotkey clips saved during the match get its map, your agent, the
 /// round and your kill marks (like auto-clips).
 fn name_hotkey_clips(m: &MatchSummary, zero: u64, me: &str, agent: &str, clip_root: &Path, existing: &[ClipInfo]) {
@@ -731,6 +745,19 @@ pub fn prune(work: &Path) -> u64 {
 mod tests {
     use super::*;
     use crate::matches::{MatchKill, MatchPlayer, MatchRound};
+
+    #[test]
+    fn clip_names_use_spaces_and_never_reuse_a_name() {
+        let root = std::env::temp_dir().join(format!("crosspov-names-{}", std::process::id()));
+        let dir = root.join(MY_CLIPS);
+        fs::create_dir_all(&dir).unwrap();
+        let first = clip_file(&root, &dir, "Clip 2026-12-17 R7 3K", "mp4");
+        assert_eq!(first.file_name().unwrap(), "Clip 2026-12-17 R7 3K.mp4");
+        fs::write(&first, b"x").unwrap();
+        let second = clip_file(&root, &dir, "Clip 2026-12-17 R7 3K", "mp4");
+        assert_eq!(second.file_name().unwrap(), "Clip 2026-12-17 R7 3K (2).mp4");
+        let _ = fs::remove_dir_all(&root);
+    }
 
     fn kill(round: u32, at_ms: u64, killer: &str) -> MatchKill {
         MatchKill { round, at_ms, in_round_ms: 0, killer: killer.into(), victim: "x".into(), weapon: None }
@@ -830,7 +857,7 @@ mod tests {
         let s = Settings::default();
         let got = moments(&m, "me", &s, zero);
         assert_eq!(got.len(), 1);
-        assert_eq!((got[0].round, got[0].label(), got[0].start_ms, got[0].end_ms), (2, "1v3_3K".to_string(), zero + 105_000, zero + 136_000));
+        assert_eq!((got[0].round, got[0].label(), got[0].start_ms, got[0].end_ms), (2, "1v3 3K".to_string(), zero + 105_000, zero + 136_000));
         let off = Settings { auto_clip_clutches: false, ..Settings::default() };
         assert_eq!(moments(&m, "me", &off, zero).iter().map(|x| x.label()).collect::<Vec<_>>(), ["3K"]);
     }
