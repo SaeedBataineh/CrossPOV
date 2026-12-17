@@ -1343,6 +1343,7 @@ mod tests {
             clock_source: None,
             clock_version: 0,
             auto_clip_note: None,
+            pc_clock_ahead_ms: None,
         }
     }
 

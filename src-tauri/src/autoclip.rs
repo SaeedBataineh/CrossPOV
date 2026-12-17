@@ -290,10 +290,14 @@ fn place(files: Vec<(PathBuf, u64, u64)>, known: &BTreeMap<String, (u64, u64)>, 
     out
 }
 
-/// The match's start, ms since 1970.
+/// The match's start on this PC's clock, ms since 1970. The match data's
+/// time is the server's: a PC clock that's off (seen: minutes) would put
+/// every cut that far off, so it's moved by how far off this PC's clock was
+/// when the match was fetched (`MatchSummary::pc_clock_ahead_ms`).
 pub(crate) fn started_ms(m: &MatchSummary) -> Option<u64> {
     let t = time::OffsetDateTime::parse(&m.started_at, &time::format_description::well_known::Rfc3339).ok()?;
-    Some((t.unix_timestamp_nanos() / 1_000_000) as u64)
+    let server = (t.unix_timestamp_nanos() / 1_000_000) as i64;
+    u64::try_from(server + m.pc_clock_ahead_ms.unwrap_or(0)).ok()
 }
 
 /// A guess at when the match clock starts on this PC's clock, for a match
@@ -755,6 +759,14 @@ mod tests {
             players: vec![MatchPlayer { puuid: "me".into(), name: "Me".into(), tag: "1".into(), agent: "Jett".into(), ..Default::default() }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_pc_clock_thats_off_moves_the_match_start() {
+        let m = game();
+        let fast = MatchSummary { pc_clock_ahead_ms: Some(150_000), ..game() };
+        assert_eq!(started_ms(&fast).unwrap() - started_ms(&m).unwrap(), 150_000, "a PC 2.5 min fast sees the match 2.5 min later");
+        assert_eq!(guess_zero(&fast).unwrap() - guess_zero(&m).unwrap(), 150_000);
     }
 
     #[test]
