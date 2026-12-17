@@ -309,7 +309,7 @@ export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDele
           )}
           {preview && <video className="gpreview" src={preview} muted autoPlay loop playsInline aria-hidden="true" onLoadedMetadata={(e) => { const v = e.currentTarget; if (v.duration > 8) v.currentTime = v.duration * 0.3; }} />}
           {!preview && <span className="hover-play" aria-hidden="true"><Play size={20} weight="fill" /></span>}
-          {mine && <span className="tag you">YOU</span>}
+          {both && <span className="tag you">YOU</span>}
           {theirs && <span className={both ? "tag them split" : "tag them"}><TwitchIcon size={11} />{both ? "THEM" : theirs.streamer ?? "THEM"}</span>}
           {clip.durationSec != null && <span className="len">{formatDuration(clip.durationSec)}</span>}
         </button>
