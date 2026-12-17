@@ -19,6 +19,10 @@ POST /links/save    {"links": [{puuid, login, userId, kind, source}]}: saves
 POST /links/forget  {"links": [{puuid, login}]} -> {"removed": n}: drops links
               saved only from a name match, once that channel was seen
               streaming another game during the player's match.
+POST /live    {"startedAt" (ms), "decided": [{"atMs", "won": "ally"|"enemy"}]}:
+              a CrossPOV user's match score so far (from their game, no ids).
+              Streams whose readings fit it cleanly and that save no VOD are
+              recorded from now on -> {"status": "queued" | "early" | "busy"}
 GET  /health  -> reading counts (also signed)
 
 Requests must be signed: header X-CrossPOV-Time (unix seconds) and
@@ -155,6 +159,33 @@ def parse_lineup(body: dict) -> dict[str, list]:
     return out
 
 
+# Live score from a CrossPOV user's game (no ids): a stream that fits it this
+# well is recorded from now on, unless it saves VODs anyway.
+LIVE_MIN_DECIDED = 3
+LIVE_MIN_AGREE = 3
+LIVE_MIN_DISTINCT = 2
+LIVE_MAX_ADDS = 3
+LIVE_MAX_AGE_MS = 3 * 3600_000
+LIVE_TEAMS = ("ally", "enemy")
+
+
+def parse_live(body: dict, now_ms: int) -> tuple[int, list[Round]]:
+    """(match start, rounds so far) from {"startedAt", "decided": [{"atMs", "won": "ally"|"enemy"}]}.
+
+    Only when each round was decided is known (the score changed), so a
+    round is taken to start when the one before it was decided."""
+    start = int(body["startedAt"])
+    decided = sorted((int(d["atMs"]), str(d["won"])) for d in (body.get("decided") or [])[:40])
+    if not (now_ms - LIVE_MAX_AGE_MS < start <= now_ms) or any(w not in LIVE_TEAMS or not 0 < at < LIVE_MAX_AGE_MS for at, w in decided):
+        raise ValueError("bad live score")
+    rounds, begins = [], 0
+    for at, won in decided:
+        rounds.append(Round(begins, won))
+        begins = at
+    rounds.append(Round(begins, None))  # the round being played now
+    return start, rounds
+
+
 def parse_match(body: dict) -> tuple[str, int, int, tuple[str, str], list[Round]]:
     mid = str(body["id"])[:64]
     start = int(body["startedAt"])
@@ -169,8 +200,11 @@ def parse_match(body: dict) -> tuple[str, int, int, tuple[str, str], list[Round]
 class Matcher:
     """Finds and confirms streams for a match, one background job per match id."""
 
-    def __init__(self, store: Store, verify_stream, examine=None):
+    def __init__(self, store: Store, verify_stream, examine=None, saves_vod=None):
         self.store = store
+        # (user_id, match start) -> True if their stream of it is being saved as a VOD.
+        self.saves_vod = saves_vod
+        self.live_seen: dict[str, float] = {}  # login -> when a live score last added them
         # (login, user_id, start, rounds, teams, team, events, lineup) -> dict | None;
         # with the team's lineup it also says which agent they played ("agent").
         self.verify_stream = verify_stream
@@ -198,6 +232,46 @@ class Matcher:
             self.jobs += 1
         self.pool.submit(self._counted, self._run, mid, start, length, teams, rounds, events, lineup)
         return {"status": "pending"}
+
+    def live(self, body: dict, now_ms: int | None = None) -> dict:
+        """A live match's score so far: queues a look for streams showing it."""
+        now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+        start, rounds = parse_live(body, now_ms)
+        if len(rounds) - 1 < LIVE_MIN_DECIDED:
+            return {"status": "early"}
+        with self.lock:
+            if self.jobs >= MAX_JOBS:
+                return {"status": "busy"}
+            self.jobs += 1
+        self.pool.submit(self._counted, self._run_live, start, now_ms, rounds)
+        return {"status": "queued"}
+
+    def _run_live(self, start, now_ms, rounds):
+        try:
+            for login in self.live_streams(start, now_ms, rounds):
+                print(f"{time.strftime('%H:%M:%S')} live score: recording {login}", flush=True)
+        except Exception as e:
+            print(f"live score failed: {e}", flush=True)
+
+    def live_streams(self, start: int, now_ms: int, rounds: list[Round]) -> list[str]:
+        """Streams whose readings fit a live match cleanly, put on the watch list (the recorder starts them)."""
+        rows = self.store.between(start - 60_000, now_ms)
+        readings = [Reading(r[0], r[2], r[4], r[5], r[3]) for r in rows]
+        user_ids = {r[0]: r[1] for r in rows}
+        hits = [h for h in match_streams(readings, start, now_ms - start, rounds, LIVE_TEAMS)
+                if h.disagree == 0 and h.agree >= LIVE_MIN_AGREE and h.distinct >= LIVE_MIN_DISTINCT]
+        added = []
+        now = time.time()
+        for h in hits[:LIVE_MAX_ADDS]:
+            uid = user_ids.get(h.login, "")
+            if not uid or now - self.live_seen.get(h.login, 0) < 1800:
+                continue
+            self.live_seen[h.login] = now
+            if self.saves_vod is not None and self.saves_vod(uid, start) is not False:
+                continue  # their VOD will have it (or Twitch couldn't say: don't record on a guess)
+            if self.store.watch_add(h.login, uid):
+                added.append(h.login)
+        return added
 
     def _counted(self, job, *args):
         try:
@@ -353,7 +427,13 @@ def twitch_vod_checker(client_id: str, secret: str, ytdlp: str):
                     result["verdict"] = "match"  # the score changed exactly when this match's rounds ended
         return result
 
-    return check, examine
+    def saves_vod(user_id, start):
+        """True if a VOD of theirs covers `start` (a live one grows as they stream), False if none, None if unknown."""
+        auth()
+        found = vod_for(user_id, start)
+        return None if found is False else bool(found)
+
+    return check, examine, saves_vod
 
 
 def which_agent(playlist, offset, shift, rounds, lineup, ffmpeg, grab=None) -> str | None:
@@ -477,7 +557,7 @@ def make_handler(key: bytes, matcher: Matcher, store: Store):
             body = self.rfile.read(length)
             if not self._authed(body):
                 return
-            if self.path not in ("/match", "/verify", "/links/lookup", "/links/save", "/links/forget", "/watch/add"):
+            if self.path not in ("/match", "/verify", "/links/lookup", "/links/save", "/links/forget", "/watch/add", "/live"):
                 return self._send(404, {"error": "not found"})
             try:
                 data = json.loads(unseal(key, body, request_aad(self.headers["X-CrossPOV-Time"], "POST", self.path)))
@@ -488,6 +568,8 @@ def make_handler(key: bytes, matcher: Matcher, store: Store):
                 if self.path == "/watch/add":
                     added = [w for w in list(data.get("channels") or [])[:20] if store.watch_add(str(w.get("login", "")), str(w.get("userId", "")))]
                     return self._send(200, {"watched": len(added)})
+                if self.path == "/live":
+                    return self._send(200, matcher.live(data))
                 if self.path == "/links/forget":
                     return self._send(200, {"removed": store.forget_links(list(data.get("links") or []))})
                 self._send(200, matcher.request(data) if self.path == "/match" else matcher.verify_request(data))
@@ -508,8 +590,9 @@ def main() -> int:
         sys.exit("SCANNER_KEY must be at least 32 characters")
     store = Store(os.environ.get("CROSSPOV_DB", os.path.join(HERE, "readings.db")))
     ytdlp = os.environ.get("YTDLP", os.path.join(os.path.dirname(sys.executable), "yt-dlp"))
-    checker, examine = twitch_vod_checker(os.environ["TWITCH_CLIENT_ID"], os.environ["TWITCH_CLIENT_SECRET"], ytdlp)
-    server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("SCANNER_PORT", "8787"))), make_handler(key, Matcher(store, checker, examine), store))
+    checker, examine, saves_vod = twitch_vod_checker(os.environ["TWITCH_CLIENT_ID"], os.environ["TWITCH_CLIENT_SECRET"], ytdlp)
+    matcher = Matcher(store, checker, examine, saves_vod)
+    server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("SCANNER_PORT", "8787"))), make_handler(key, matcher, store))
     print(f"listening on {server.server_address}", flush=True)
     server.serve_forever()
     return 0

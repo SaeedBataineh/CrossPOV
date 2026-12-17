@@ -867,6 +867,8 @@ impl StreamerWorker {
             .name("streamer-clips".into())
             .spawn(move || crate::keep_running(|| me.run()))
             .expect("spawn streamer worker");
+        // During a match, its score goes to the server so streamers who save no VODs get recorded.
+        crate::livescore::spawn(self.settings.clone());
     }
 
     fn run(&self) {

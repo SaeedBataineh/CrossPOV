@@ -41,6 +41,8 @@ FREEZE_BEFORE_S = 120
 FREEZE_AFTER_S = 300
 # Pieces further apart than this aren't one recording (the stream dropped).
 MAX_GAP_S = 4
+# A recording that began mid-match is kept when it has at least this much of it.
+MIN_PART_S = 3 * 60
 SEG_RE = re.compile(r"^seg_(\d{9,11})\.ts$")
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -92,17 +94,28 @@ def pieces(login: str, root: str | None = None) -> list[Piece]:
 
 
 def covering_run(ps: list[Piece], from_s: float, to_s: float) -> list[Piece]:
-    """The unbroken run of pieces around `from_s`, trimmed to [from_s, to_s]."""
+    """The unbroken run of pieces around `from_s`, trimmed to [from_s, to_s];
+    if none started by then, the run that covers most of [from_s, to_s]."""
     runs: list[list[Piece]] = []
     for p in ps:
         if runs and p.start_s - (runs[-1][-1].start_s + runs[-1][-1].duration_s) <= MAX_GAP_S:
             runs[-1].append(p)
         else:
             runs.append([p])
+    def trimmed(run):
+        return [p for p in run if p.start_s + p.duration_s >= from_s - FREEZE_BEFORE_S and p.start_s <= to_s + FREEZE_AFTER_S]
+
     for run in runs:
         if run[0].start_s <= from_s + 60 and run[-1].start_s + run[-1].duration_s >= from_s:
-            return [p for p in run if p.start_s + p.duration_s >= from_s - FREEZE_BEFORE_S and p.start_s <= to_s + FREEZE_AFTER_S]
-    return []
+            return trimmed(run)
+    # Started during the match (found live from its score): the longest part
+    # of the match that was recorded. Rounds before it just have no clips.
+    best, best_s = [], 0.0
+    for run in runs:
+        overlap = min(run[-1].start_s + run[-1].duration_s, to_s) - max(run[0].start_s, from_s)
+        if overlap >= MIN_PART_S and overlap > best_s:
+            best, best_s = trimmed(run), overlap
+    return best
 
 
 def playlist(names_and_lengths: list[tuple[str, float]]) -> str:
@@ -117,7 +130,8 @@ def playlist(names_and_lengths: list[tuple[str, float]]) -> str:
 def freeze(login: str, from_ms: int, to_ms: int, root: str | None = None) -> dict | None:
     """Copies the pieces covering [from_ms, to_ms] of a channel into a folder of
     their own with a VOD playlist. {"id", "startMs", "durationSec"}, or None if
-    the recording doesn't cover the start of that time."""
+    nothing (or only a few minutes) of that time was recorded. A recording
+    that began mid-match starts after `from_ms`: its offset is negative."""
     run = covering_run(pieces(login, root), from_ms / 1000, to_ms / 1000)
     if not run:
         return None

@@ -15,6 +15,7 @@ mod fastvod;
 mod ffmpeg;
 mod games;
 mod icons;
+mod livescore;
 mod matches;
 mod net;
 mod obs;

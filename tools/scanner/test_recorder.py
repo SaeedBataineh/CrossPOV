@@ -40,10 +40,18 @@ class RecorderTest(unittest.TestCase):
         self.assertIsNotNone(R.served_file(got["id"], first, self.root))
         self.assertAlmostEqual(got["durationSec"], 6 * text.count("#EXTINF"), places=1)
 
-    def test_no_copy_when_the_recording_misses_the_match_start(self):
+    def test_a_recording_started_mid_match_gives_the_rest_of_it(self):
         start = 1_797_500_000
-        fake_recording(self.root, "late", [start + 1000 + 6 * i for i in range(100)])
-        self.assertIsNone(R.freeze("late", start * 1000, (start + 1800) * 1000, self.root))
+        fake_recording(self.root, "late", [start + 1000 + 6 * i for i in range(100)])  # 1000-1600 s in
+        got = R.freeze("late", start * 1000, (start + 1800) * 1000, self.root)
+        self.assertIsNotNone(got)
+        self.assertEqual(got["startMs"], (start + 1000) * 1000)  # after the match start: negative offset
+        self.assertAlmostEqual(got["durationSec"], 600, places=1)
+
+    def test_no_copy_with_only_a_few_minutes_or_nothing(self):
+        start = 1_797_500_000
+        fake_recording(self.root, "short", [start + 1700 + 6 * i for i in range(50)])  # 100 s of the match
+        self.assertIsNone(R.freeze("short", start * 1000, (start + 1800) * 1000, self.root))
         self.assertIsNone(R.freeze("nobody", start * 1000, (start + 1800) * 1000, self.root))
 
     def test_a_dropped_stream_ends_the_run(self):
