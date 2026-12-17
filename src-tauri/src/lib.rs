@@ -17,6 +17,7 @@ mod games;
 mod icons;
 mod livescore;
 mod matches;
+mod montage;
 mod net;
 mod obs;
 mod procs;
@@ -918,6 +919,149 @@ async fn audio_peaks(app: AppHandle, state: State<'_, AppState>, path: String) -
     tauri::async_runtime::spawn_blocking(move || waveform::read(&ff, &clip)).await.map_err(|e| e.to_string())?
 }
 
+/// Lets the editor's player read an audio file you picked (and nothing else
+/// on disk): returns a link from CrossPOV's own clip server.
+#[tauri::command]
+fn play_audio_in_app(path: String) -> Result<String, String> {
+    let file = audio_file(&path)?;
+    clipserve::url_for(file).ok_or_else(|| "The player's clip server isn't running.".to_string())
+}
+
+/// An audio file the editor may use: it exists and is a sound file.
+fn audio_file(path: &str) -> Result<PathBuf, String> {
+    let file = PathBuf::from(path);
+    if !montage::is_audio_file(&file) {
+        return Err("Pick an audio file (MP3, WAV, M4A, AAC, OGG, OPUS or FLAC).".into());
+    }
+    if !file.is_file() {
+        return Err("That audio file isn't there anymore.".into());
+    }
+    Ok(file)
+}
+
+/// An audio file's length (seconds) and its sound as peaks, for the editor's
+/// timeline. Peaks are empty when they can't be read.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioFileInfo {
+    duration_sec: Option<f64>,
+    peaks: Vec<f32>,
+}
+
+#[tauri::command]
+async fn audio_file_info(state: State<'_, AppState>, path: String) -> Result<AudioFileInfo, String> {
+    let file = audio_file(&path)?;
+    let (ff, _) = state.recorder.ffmpeg_tools().ok_or("FFmpeg isn't ready yet. Try again in a moment.")?;
+    tauri::async_runtime::spawn_blocking(move || AudioFileInfo {
+        duration_sec: ffmpeg::media_duration(&ff, &file),
+        peaks: waveform::read(&ff, &file).unwrap_or_default(),
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Runs FFmpeg for an export, telling the window how far along it is (0..1).
+fn run_export(app: &AppHandle, ff: &std::path::Path, args: &[String], total: f64) -> Result<(), String> {
+    use std::io::BufRead as _;
+    use crate::ffmpeg::NoWindow;
+    let mut child = std::process::Command::new(ff)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .no_window()
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    // Errors are read alongside, so a full pipe never stalls FFmpeg.
+    let err = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = std::io::Read::read_to_string(&mut e, &mut s);
+            s
+        })
+    });
+    if let Some(out) = child.stdout.take() {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if let Some(done) = montage::progress_secs(&line) {
+                let _ = app.emit("edit-export-progress", (done / total.max(0.1)).clamp(0.0, 1.0));
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let err = err.and_then(|t| t.join().ok()).unwrap_or_default();
+    if status.success() {
+        Ok(())
+    } else {
+        Err(err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("FFmpeg failed").to_string())
+    }
+}
+
+/// Exports the editor's timeline as one new clip in "My Clips": the video
+/// track's clips one after another, with the audio tracks mixed in.
+#[tauri::command]
+async fn export_edit(app: AppHandle, state: State<'_, AppState>, project: montage::EditProject) -> Result<clips::ClipInfo, String> {
+    montage::check(&project)?;
+    let settings = state.get();
+    let root = clip_folder(&app, &settings);
+    let (ff, detected) = state.recorder.ffmpeg_tools().ok_or("FFmpeg isn't ready yet. Try again in a moment.")?;
+    let enc = ffmpeg::resolve_encoder(settings.encoder, detected);
+    let clip_files = project.clips.iter().map(|c| clips::validate(&root, &c.path)).collect::<Result<Vec<_>, _>>()?;
+    let audio_files = project.audio.iter().map(|a| audio_file(&a.path)).collect::<Result<Vec<_>, _>>()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use crate::ffmpeg::NoWindow as _;
+        let describe = |f: &std::path::Path| {
+            std::process::Command::new(&ff).args(["-hide_banner", "-i"]).arg(f).no_window().output().map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_default()
+        };
+        let mut size = None;
+        let mut inputs = Vec::new();
+        for (c, file) in project.clips.iter().zip(clip_files) {
+            let (s, has_audio) = montage::probe(&describe(&file));
+            size = size.or(s);
+            inputs.push(montage::ClipIn { file, start: c.start, end: c.end, volume: c.volume, speed: c.speed, has_audio });
+        }
+        let audio: Vec<_> = project
+            .audio
+            .iter()
+            .zip(audio_files)
+            .map(|(a, file)| montage::AudioIn { file, at: a.at, start: a.start, end: a.end, volume: a.volume })
+            .collect();
+        let total = montage::total_length(&inputs);
+        let dir = root.join(clips::MY_CLIPS);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let stem = montage::file_stem(&project.name);
+        let mut out = dir.join(format!("{stem}.mp4"));
+        let mut n = 2;
+        while out.exists() {
+            out = dir.join(format!("{stem} ({n}).mp4"));
+            n += 1;
+        }
+        // Written under another name first, so the clip list never shows half a video.
+        let part = out.with_extension("mp4.part");
+        let size = size.unwrap_or((1920, 1080));
+        let args = |hw| montage::export_args(&inputs, &audio, size, enc, hw, &part, true);
+        let made = run_export(&app, &ff, &args(true), total).or_else(|e| {
+            trail(&format!("export on the graphics card failed, trying the CPU: {e}"));
+            run_export(&app, &ff, &args(false), total)
+        });
+        if let Err(e) = made {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("Couldn't export the video: {e}"));
+        }
+        std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
+        let thumb = clips::thumb_path(&root, &out);
+        if let Some(d) = thumb.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = run_ffmpeg(&ff, &ffmpeg::thumbnail_args(&out, &thumb));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
+        clips::write_meta(&root, &out, &clips::ClipMeta { duration_sec: Some(total), made_ms: now, ..Default::default() });
+        let _ = app.emit("clips-changed", ());
+        clips::info(&root, &out, clips::ClipKind::Mine).ok_or_else(|| "The video wasn't saved.".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn reveal_clip(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<(), String> {
     let clip = clips::validate(&clip_folder(&app, &state.get()), &path)?;
@@ -1300,6 +1444,9 @@ pub fn run() {
             play_clip_in_app,
             scrub_proxy,
             audio_peaks,
+            play_audio_in_app,
+            audio_file_info,
+            export_edit,
             reveal_clip,
             list_audio_apps,
             list_mic_devices,

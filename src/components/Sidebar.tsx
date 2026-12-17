@@ -1,12 +1,13 @@
-import { ArrowCircleUp, Broadcast, FilmStrip, GearSix, House, Info, type Icon } from "@phosphor-icons/react";
+import { ArrowCircleUp, Broadcast, FilmSlate, FilmStrip, GearSix, House, Info, type Icon } from "@phosphor-icons/react";
 import { isDesktop, retryUpdate, type UpdateStatus } from "../lib/backend";
 import { Logo } from "./Icons";
 
-export type Page = "home" | "clips" | "streamers" | "settings";
+export type Page = "home" | "clips" | "editor" | "streamers" | "settings";
 
 const NAV: { id: Page; label: string; Icon: Icon }[] = [
   { id: "home", label: "Home", Icon: House },
   { id: "clips", label: "Clips", Icon: FilmStrip },
+  { id: "editor", label: "Editor", Icon: FilmSlate },
   { id: "streamers", label: "Streamers", Icon: Broadcast },
   { id: "settings", label: "Settings", Icon: GearSix },
 ];
