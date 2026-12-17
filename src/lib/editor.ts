@@ -1,6 +1,7 @@
 // The video editor's timeline, as plain data and pure functions (tested in
-// test/editor.test.ts). The video track holds clips end to end, in order;
-// the two audio tracks hold your own audio files, placed anywhere.
+// test/editor.test.ts). Every track holds items placed anywhere, like any
+// video editor: trimming or moving one never shifts the others, and gaps
+// stay gaps (black and silent in the export). Video clips never overlap.
 
 /** A clip on the video track: which part of the file plays, how loud and how fast. */
 export interface VClip {
@@ -8,6 +9,8 @@ export interface VClip {
   path: string;
   name: string;
   thumb: string | null;
+  /** Where it starts on the timeline, in seconds. */
+  at: number;
   /** The whole file's length, in seconds. */
   duration: number;
   /** The part used, in seconds into the file. */
@@ -56,44 +59,49 @@ export const clipLen = (c: VClip) => (c.end - c.start) / c.speed;
 export const audioLen = (a: AClip) => a.end - a.start;
 
 /** Where each clip starts on the timeline. */
-export function clipStarts(clips: VClip[]): number[] {
-  const out: number[] = [];
+export const clipStarts = (clips: VClip[]): number[] => clips.map((c) => c.at);
+export const clipEnd = (c: VClip) => c.at + clipLen(c);
+
+/** Clips in timeline order. */
+export const byTime = (clips: VClip[]) => clips.slice().sort((a, b) => a.at - b.at);
+
+/** The finished video's length: up to the end of the last clip. */
+export const totalLen = (p: Project) => p.clips.reduce((n, c) => Math.max(n, clipEnd(c)), 0);
+
+/** Older saved edits had no `at`: their clips played end to end. */
+export function migrate(p: Project): Project {
+  if (p.clips.every((c) => typeof c.at === "number" && Number.isFinite(c.at))) return p;
   let t = 0;
-  for (const c of clips) {
-    out.push(t);
-    t += clipLen(c);
-  }
-  return out;
+  const clips = p.clips.map((c) => {
+    const out = { ...c, at: t };
+    t += clipLen(out);
+    return out;
+  });
+  return { ...p, clips };
 }
 
-/** The finished video's length: the video track, end to end. */
-export const totalLen = (p: Project) => p.clips.reduce((n, c) => n + clipLen(c), 0);
-
-/** The clip at timeline time `t`, and how far into its file that is. */
+/** The clip at timeline time `t`, and how far into its file that is. Null in a gap. At the very end, the last frame. */
 export function clipAt(clips: VClip[], t: number): { index: number; fileTime: number } | null {
-  const starts = clipStarts(clips);
+  let last = -1;
   for (let i = 0; i < clips.length; i++) {
     const c = clips[i];
-    const end = starts[i] + clipLen(c);
-    if (t < end - 1e-6 || i === clips.length - 1) {
-      const into = Math.min(Math.max(t - starts[i], 0), clipLen(c));
-      return { index: i, fileTime: c.start + into * c.speed };
-    }
+    if (t >= c.at - 1e-6 && t < clipEnd(c) - 1e-6) return { index: i, fileTime: c.start + Math.max(0, t - c.at) * c.speed };
+    if (last < 0 || clipEnd(c) > clipEnd(clips[last])) last = i;
   }
+  if (last >= 0 && t >= clipEnd(clips[last]) - 1e-6) return { index: last, fileTime: clips[last].end };
   return null;
 }
 
 /** Splits the clip (video or audio) under timeline time `t` into two. Null when `t` isn't inside one far enough from its ends. */
 export function splitAt(p: Project, t: number, which?: { kind: "v" | "a"; id: string }): Project | null {
   if (!which || which.kind === "v") {
-    const starts = clipStarts(p.clips);
-    const i = which ? p.clips.findIndex((c) => c.id === which.id) : p.clips.findIndex((c, k) => t > starts[k] && t < starts[k] + clipLen(c));
+    const i = which ? p.clips.findIndex((c) => c.id === which.id) : p.clips.findIndex((c) => t > c.at && t < clipEnd(c));
     if (i < 0) return null;
     const c = p.clips[i];
-    const cut = c.start + (t - starts[i]) * c.speed;
+    const cut = c.start + (t - c.at) * c.speed;
     if (cut - c.start < MIN_LEN || c.end - cut < MIN_LEN) return null;
     const a: VClip = { ...c, end: cut };
-    const b: VClip = { ...c, id: newId(), start: cut };
+    const b: VClip = { ...c, id: newId(), start: cut, at: t };
     return { ...p, clips: [...p.clips.slice(0, i), a, b, ...p.clips.slice(i + 1)] };
   }
   const i = p.audio.findIndex((x) => x.id === which.id);
@@ -106,13 +114,36 @@ export function splitAt(p: Project, t: number, which?: { kind: "v" | "a"; id: st
   return { ...p, audio: [...p.audio.slice(0, i), a, b, ...p.audio.slice(i + 1)] };
 }
 
-/** Trims a video clip's start or end to `fileTime` (seconds into its file), kept inside the file and at least MIN_LEN long. */
-export function trimClip(c: VClip, edge: "start" | "end", fileTime: number): VClip {
-  if (edge === "start") return { ...c, start: Math.min(Math.max(fileTime, 0), c.end - MIN_LEN) };
-  return { ...c, end: Math.max(Math.min(fileTime, c.duration), c.start + MIN_LEN) };
+/** The room around clip `c` on the video track: where the clip before it ends and the one after it starts. */
+function room(c: VClip, clips: VClip[]): { from: number; to: number } {
+  let from = 0;
+  let to = Infinity;
+  for (const o of clips) {
+    if (o.id === c.id) continue;
+    if (clipEnd(o) <= c.at + 1e-6) from = Math.max(from, clipEnd(o));
+    else if (o.at >= c.at - 1e-6) to = Math.min(to, o.at);
+  }
+  return { from, to };
 }
 
-/** Trims an audio clip's start (its place on the timeline moves with it) or end. */
+/**
+ * Trims a video clip's start or end to `fileTime` (seconds into its file).
+ * The other edge stays put on the timeline: trimming the start leaves a gap
+ * before the clip, it doesn't pull the clip left. Kept inside the file, at
+ * least MIN_LEN long, and never over its neighbours in `clips`.
+ */
+export function trimClip(c: VClip, edge: "start" | "end", fileTime: number, clips: VClip[] = []): VClip {
+  const { from, to } = room(c, clips);
+  if (edge === "start") {
+    const earliest = Math.max(0, c.start - (c.at - from) * c.speed);
+    const start = Math.min(Math.max(fileTime, earliest), c.end - MIN_LEN);
+    return { ...c, start, at: c.at + (start - c.start) / c.speed };
+  }
+  const latest = Math.min(c.duration, c.start + (to - c.at) * c.speed);
+  return { ...c, end: Math.max(Math.min(fileTime, latest), c.start + MIN_LEN) };
+}
+
+/** Trims an audio clip's start (the end stays put on the timeline) or end. */
 export function trimAudio(a: AClip, edge: "start" | "end", fileTime: number): AClip {
   if (edge === "start") {
     const start = Math.min(Math.max(fileTime, 0, a.start - a.at), a.end - MIN_LEN);
@@ -121,21 +152,38 @@ export function trimAudio(a: AClip, edge: "start" | "end", fileTime: number): AC
   return { ...a, end: Math.max(Math.min(fileTime, a.duration), a.start + MIN_LEN) };
 }
 
-/** Moves a video clip to position `to` on the track. */
-export function moveClip(clips: VClip[], from: number, to: number): VClip[] {
-  if (from === to || from < 0 || from >= clips.length) return clips;
-  const out = clips.slice();
-  const [c] = out.splice(from, 1);
-  out.splice(Math.max(0, Math.min(to, out.length)), 0, c);
-  return out;
+/**
+ * Where something `len` long goes on the video track when you want it at
+ * `want`: right there if it fits, else the nearest spot that does, so it
+ * never covers another clip. `skip`: the clip being moved.
+ */
+export function freeSpot(clips: VClip[], len: number, want: number, skip?: string): number {
+  const others = byTime(clips.filter((c) => c.id !== skip));
+  const gaps: [number, number][] = [];
+  let t = 0;
+  for (const o of others) {
+    if (o.at - t >= len - 1e-6) gaps.push([t, o.at - len]);
+    t = Math.max(t, clipEnd(o));
+  }
+  gaps.push([t, Infinity]);
+  let best = t;
+  let dist = Infinity;
+  for (const [lo, hi] of gaps) {
+    const at = Math.min(Math.max(want, lo), hi);
+    if (Math.abs(at - want) < dist) {
+      dist = Math.abs(at - want);
+      best = at;
+    }
+  }
+  return Math.max(0, best);
 }
 
-/** Which position a clip dropped at timeline time `t` goes to: before the first clip whose middle is after `t`. */
-export function dropIndex(clips: VClip[], t: number, skip?: string): number {
-  const rest = skip ? clips.filter((c) => c.id !== skip) : clips;
-  const starts = clipStarts(rest);
-  const i = rest.findIndex((c, k) => t < starts[k] + clipLen(c) / 2);
-  return i < 0 ? rest.length : i;
+/** Moves video clip `id` as close to `want` as it fits. */
+export function moveClip(clips: VClip[], id: string, want: number): VClip[] {
+  const c = clips.find((x) => x.id === id);
+  if (!c) return clips;
+  const at = freeSpot(clips, clipLen(c), want, id);
+  return byTime(clips.map((x) => (x.id === id ? { ...x, at } : x)));
 }
 
 /** The first free spot at or after `at` on an audio track for something `len` long, or `at` on the other track if it fits there. */
@@ -149,7 +197,7 @@ export function placeAudio(audio: AClip[], at: number, len: number, prefer: 1 | 
 export function exportPayload(p: Project) {
   return {
     name: p.name,
-    clips: p.clips.map((c) => ({ path: c.path, start: c.start, end: c.end, volume: c.volume, speed: c.speed })),
+    clips: byTime(p.clips).map((c) => ({ path: c.path, at: c.at, start: c.start, end: c.end, volume: c.volume, speed: c.speed })),
     audio: p.audio.map((a) => ({ path: a.path, at: a.at, start: a.start, end: a.end, volume: a.volume })),
   };
 }

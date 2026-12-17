@@ -1,6 +1,7 @@
-//! The video editor's export: clips one after another on the video track
-//! (each trimmed, with its own volume and speed) and your own audio files on
-//! two audio tracks, placed anywhere. One FFmpeg run makes the finished MP4.
+//! The video editor's export: clips placed anywhere on the video track (each
+//! trimmed, with its own volume and speed; gaps between them are black and
+//! silent) and your own audio files on two audio tracks, placed anywhere.
+//! One FFmpeg run makes the finished MP4.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,8 @@ const SPEEDS: [f64; 4] = [0.5, 1.0, 1.5, 2.0];
 #[serde(rename_all = "camelCase")]
 pub struct EditClip {
     pub path: String,
+    /// Where it starts in the finished video, in seconds.
+    pub at: f64,
     /// Seconds into the clip where its part starts and ends.
     pub start: f64,
     pub end: f64,
@@ -53,6 +56,7 @@ pub struct EditProject {
 /// A clip ready for FFmpeg: its file, and whether it has sound at all.
 pub struct ClipIn {
     pub file: PathBuf,
+    pub at: f64,
     pub start: f64,
     pub end: f64,
     pub volume: f64,
@@ -88,10 +92,13 @@ pub fn clip_length(c: &ClipIn) -> f64 {
     (c.end - c.start).max(0.0) / speed(c.speed)
 }
 
-/// The finished video's length: the video track, end to end.
+/// The finished video's length: up to the end of the last clip.
 pub fn total_length(clips: &[ClipIn]) -> f64 {
-    clips.iter().map(clip_length).sum()
+    clips.iter().map(|c| c.at.max(0.0) + clip_length(c)).fold(0.0, f64::max)
 }
+
+/// Shorter gaps than this between clips are ignored (rounding).
+const MIN_GAP: f64 = 0.01;
 
 /// Checks what the editor sent: something on the video track, sane times.
 pub fn check(p: &EditProject) -> Result<(), String> {
@@ -99,7 +106,7 @@ pub fn check(p: &EditProject) -> Result<(), String> {
         return Err("Add a clip to the video track first.".into());
     }
     for c in &p.clips {
-        if !(c.start.is_finite() && c.end.is_finite()) || c.start < 0.0 || c.end < c.start + 0.1 {
+        if !(c.at.is_finite() && c.start.is_finite() && c.end.is_finite()) || c.at < 0.0 || c.start < 0.0 || c.end < c.start + 0.1 {
             return Err("A clip on the timeline is too short.".into());
         }
     }
@@ -156,7 +163,21 @@ pub fn export_args(clips: &[ClipIn], audio: &[AudioIn], size: (u32, u32), enc: V
     }
     let mut g = Vec::new();
     let mut joined = String::new();
-    for (i, c) in clips.iter().enumerate() {
+    let mut parts = 0;
+    // In timeline order; a gap before a clip becomes black with silence.
+    let mut order: Vec<usize> = (0..clips.len()).collect();
+    order.sort_by(|&x, &y| clips[x].at.total_cmp(&clips[y].at));
+    let mut cursor = 0.0_f64;
+    for i in order {
+        let c = &clips[i];
+        let gap = c.at.max(0.0) - cursor;
+        if gap > MIN_GAP {
+            g.push(format!("color=c=black:s={w}x{h}:r={FPS}:d={},setsar=1,format=yuv420p[gv{i}]", secs(gap)));
+            g.push(format!("anullsrc=r=48000:cl=stereo,atrim=duration={},{AFORMAT}[ga{i}]", secs(gap)));
+            joined.push_str(&format!("[gv{i}][ga{i}]"));
+            parts += 1;
+        }
+        cursor = cursor.max(c.at.max(0.0) + clip_length(c));
         let s = speed(c.speed);
         g.push(format!(
             "[{i}:v:0]setpts=(PTS-STARTPTS)/{s},fps={FPS},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{i}]"
@@ -167,8 +188,9 @@ pub fn export_args(clips: &[ClipIn], audio: &[AudioIn], size: (u32, u32), enc: V
             g.push(format!("anullsrc=r=48000:cl=stereo,atrim=duration={},{AFORMAT}[a{i}]", secs(clip_length(c))));
         }
         joined.push_str(&format!("[v{i}][a{i}]"));
+        parts += 1;
     }
-    g.push(format!("{joined}concat=n={}:v=1:a=1[vout][game]", clips.len()));
+    g.push(format!("{joined}concat=n={parts}:v=1:a=1[vout][game]"));
     let first = clips.len();
     let mut mix = String::from("[game]");
     for (k, m) in audio.iter().enumerate() {
@@ -209,12 +231,14 @@ mod tests {
     use super::*;
 
     fn clip(file: &str, start: f64, end: f64, speed: f64, has_audio: bool) -> ClipIn {
-        ClipIn { file: PathBuf::from(file), start, end, volume: 1.0, speed, has_audio }
+        ClipIn { file: PathBuf::from(file), at: 0.0, start, end, volume: 1.0, speed, has_audio }
     }
 
     #[test]
     fn joins_clips_and_mixes_audio_files() {
-        let clips = [clip("a.mp4", 2.0, 12.0, 1.0, true), clip("b.mp4", 0.0, 8.0, 2.0, false)];
+        let mut b = clip("b.mp4", 0.0, 8.0, 2.0, false);
+        b.at = 12.0;
+        let clips = [clip("a.mp4", 2.0, 12.0, 1.0, true), b];
         let audio = [AudioIn { file: PathBuf::from("song.mp3"), at: 1.5, start: 10.0, end: 30.0, volume: 0.4 }];
         let a = export_args(&clips, &audio, (1919, 1080), VideoEncoder::Nvenc, true, Path::new("out.mp4"), false).join(" ");
         assert!(a.contains("-hwaccel d3d11va -ss 2.000 -t 10.000 -i a.mp4"), "{a}");
@@ -223,10 +247,10 @@ mod tests {
         assert!(a.contains("scale=1918:1080"), "even size: {a}");
         assert!(a.contains("[1:v:0]setpts=(PTS-STARTPTS)/2"), "{a}");
         assert!(a.contains("anullsrc=r=48000:cl=stereo,atrim=duration=4.000"), "a silent clip gets silence for its sped-up length: {a}");
-        assert!(a.contains("concat=n=2:v=1:a=1[vout][game]"), "{a}");
+        assert!(a.contains("color=c=black:s=1918x1080:r=60:d=2.000") && a.contains("[v0][a0][gv1][ga1][v1][a1]concat=n=3:v=1:a=1[vout][game]"), "the 2 s gap is black and silent: {a}");
         assert!(a.contains("[2:a:0]asetpts=PTS-STARTPTS,volume=0.400") && a.contains("adelay=1500:all=1[m0]"), "{a}");
         assert!(a.contains("[game][m0]amix=inputs=2:duration=first"), "{a}");
-        assert!(a.contains("-c:v h264_nvenc") && a.contains("-c:a aac") && a.contains("-t 14.000"), "{a}");
+        assert!(a.contains("-c:v h264_nvenc") && a.contains("-c:a aac") && a.contains("-t 16.000"), "{a}");
         let none = export_args(&clips[..1], &[], (1920, 1080), VideoEncoder::Nvenc, false, Path::new("out.mp4"), true).join(" ");
         assert!(none.contains("[game]anull[aout]") && !none.contains("amix") && !none.contains("hwaccel"), "{none}");
         assert!(none.contains("-progress pipe:1"), "{none}");
@@ -236,7 +260,7 @@ mod tests {
     #[test]
     fn checks_what_the_editor_sends() {
         let p = |clips: Vec<EditClip>, audio: Vec<EditAudio>| EditProject { name: "x".into(), clips, audio };
-        let c = |start: f64, end: f64| EditClip { path: "a.mp4".into(), start, end, volume: 1.0, speed: 1.0 };
+        let c = |start: f64, end: f64| EditClip { path: "a.mp4".into(), at: 0.0, start, end, volume: 1.0, speed: 1.0 };
         assert!(check(&p(vec![], vec![])).is_err());
         assert!(check(&p(vec![c(0.0, 5.0)], vec![])).is_ok());
         assert!(check(&p(vec![c(5.0, 5.0)], vec![])).is_err());
@@ -279,15 +303,16 @@ mod tests {
         assert_eq!((size, has_audio), (Some((640, 360)), true));
         assert!(!probe(&info(&b)).1);
         let clips = [
-            ClipIn { file: a.clone(), start: 0.5, end: 3.5, volume: 1.0, speed: 1.0, has_audio: true },
-            ClipIn { file: b.clone(), start: 0.0, end: 4.0, volume: 1.0, speed: 2.0, has_audio: false },
+            ClipIn { file: a.clone(), at: 0.0, start: 0.5, end: 3.5, volume: 1.0, speed: 1.0, has_audio: true },
+            // A 1 s gap, then this one: black and silent in between.
+            ClipIn { file: b.clone(), at: 4.0, start: 0.0, end: 4.0, volume: 1.0, speed: 2.0, has_audio: false },
         ];
         let audio = [AudioIn { file: song.clone(), at: 1.0, start: 0.0, end: 6.0, volume: 0.5 }];
         let done = run(export_args(&clips, &audio, size.unwrap(), VideoEncoder::Cpu, false, &out, false));
         assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
         let text = info(&out);
         let len = crate::ffmpeg::media_duration(&ff, &out).expect("length");
-        assert!((len - 5.0).abs() < 0.3, "3 s + 4 s at double speed = 5 s, got {len}: {text}");
+        assert!((len - 6.0).abs() < 0.3, "3 s + 1 s gap + 4 s at double speed = 6 s, got {len}: {text}");
         assert!(text.contains("640x360") && text.contains("Audio:"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
