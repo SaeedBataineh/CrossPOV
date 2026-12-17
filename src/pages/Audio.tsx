@@ -79,8 +79,9 @@ export default function Audio({ settings, onSaved }: { settings: Settings; onSav
   }, []);
 
   const setApp = (i: number, patch: Partial<AppAudio>) => set("apps", draft.apps.map((a, j) => (j === i ? { ...a, ...patch } : a)));
-  const micTrack = draft.separateTracks ? "Track 2" : "Track 1";
   const gameMode = draft.audioMode === "game";
+  // Track 2 (everything but the mic) is only made while the mic is recorded.
+  const restTrack = draft.separateTracks && draft.microphone ? "Track 1+2" : "Track 1";
   const notAdded = running.filter((a) => !draft.apps.some((x) => x.exe.toLowerCase() === a.toLowerCase()) && !/^valorant/i.test(a));
   const track1 = [gameMode ? "VALORANT" : "Desktop", ...(gameMode ? draft.apps.filter((a) => a.enabled).map((a) => appName(a.exe)) : [])];
 
@@ -98,7 +99,7 @@ export default function Audio({ settings, onSaved }: { settings: Settings; onSav
             onToggle={(v) => set("gameAudio", v)}
             volume={draft.gameVolume}
             onVolume={(v) => set("gameVolume", v)}
-            track="Track 1"
+            track={restTrack}
           />
           {gameMode &&
             draft.apps.map((app, i) => (
@@ -112,7 +113,7 @@ export default function Audio({ settings, onSaved }: { settings: Settings; onSav
                 onToggle={(v) => setApp(i, { enabled: v })}
                 volume={app.volume}
                 onVolume={(v) => setApp(i, { volume: v })}
-                track="Track 1"
+                track={restTrack}
                 extra={<button type="button" className="b sm icon" style={{ width: 24 }} aria-label={`Remove ${appName(app.exe)}`} onClick={() => set("apps", draft.apps.filter((_, j) => j !== i))}><X size={13} weight="bold" aria-hidden /></button>}
               />
             ))}
@@ -124,8 +125,9 @@ export default function Audio({ settings, onSaved }: { settings: Settings; onSav
             onToggle={(v) => set("microphone", v)}
             volume={draft.micVolume}
             onVolume={(v) => set("micVolume", v)}
-            track={micTrack}
+            track="Track 1"
           />
+          {!draft.microphone && <p className="note" style={{ color: "var(--warn)" }}>Your mic is off, so your voice isn't in your clips. Turn on Microphone above to record it.</p>}
           <p className="note">
             {gameMode
               ? "Only the game and the apps listed here are recorded. Music, browsers and anything else stay out of your clips."
@@ -133,12 +135,12 @@ export default function Audio({ settings, onSaved }: { settings: Settings; onSav
           </p>
         </Panel>
 
-        <Panel title="Tracks in each clip" color="var(--warn)" right={<Toggle label="Separate audio tracks" checked={draft.separateTracks} onChange={(v) => set("separateTracks", v)} />}>
+        <Panel title="Tracks in each clip" color="var(--warn)" right={<Toggle label="Extra track without your mic" checked={draft.separateTracks} onChange={(v) => set("separateTracks", v)} />}>
           <div className="pad stats" style={{ gridTemplateColumns: draft.separateTracks ? "1fr 1fr" : "1fr" }}>
-            <div className="stat"><span>Track 1 · {draft.separateTracks ? "game + apps" : "everything"}</span><b style={{ fontSize: 12 }}>{[...track1, ...(!draft.separateTracks && draft.microphone ? ["Mic"] : [])].join(", ")}</b></div>
-            {draft.separateTracks && <div className="stat"><span>Track 2 · your mic</span><b style={{ fontSize: 12 }}>{draft.microphone ? (draft.micDevice === "default" ? "Default mic" : draft.micDevice) : "off"}</b></div>}
+            <div className="stat"><span>Track 1 · everything</span><b style={{ fontSize: 12 }}>{[...track1, ...(draft.microphone ? ["Mic"] : [])].join(", ")}</b></div>
+            {draft.separateTracks && <div className="stat"><span>Track 2 · without your mic</span><b style={{ fontSize: 12 }}>{track1.join(", ")}</b></div>}
           </div>
-          <p className="note">Separate tracks make editing easier: you can turn your voice down without touching the game.</p>
+          <p className="note">Track 1 is what players, phones and Discord play, so your voice is always on it. The extra track lets a video editor take your voice out.</p>
         </Panel>
       </div>
 

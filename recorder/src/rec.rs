@@ -29,7 +29,7 @@ pub struct Profile {
     pub buffer_seconds: u32,
     /// "mp4" or "mkv".
     pub format: String,
-    /// The mic on its own track (track 2).
+    /// A second track with everything but the mic (track 2).
     pub separate_tracks: bool,
     /// Where saved replays go.
     pub replay_dir: PathBuf,
@@ -442,20 +442,24 @@ impl Recorder {
             }
         };
 
-        // Track 1: everything, or all but the mic (on track 2).
+        // Track 1: everything, mic included: it's the one players, phones,
+        // Discord and browsers play. Track 2 (separate tracks): the same
+        // without the mic, for editing your voice out. The mic used to be
+        // alone on track 2, so anyone with that default heard no voice.
+        let rest = tracks(true, cap.separate_tracks);
         if let Some(vol) = cap.game_audio {
             if cap.desktop_audio {
                 let (_, s) = self.add("wasapi_output_capture", "Desktop sound", json!({ "device_id": "default" }))?;
-                self.sound(s, vol, tracks(true, false));
+                self.sound(s, vol, rest);
             } else if let Some((exe, class)) = &game {
                 let (_, s) = self.add("wasapi_process_output_capture", "Game sound", json!({ "window": window_spec(title, class, exe), "priority": 2 }))?;
-                self.sound(s, vol, tracks(true, false));
+                self.sound(s, vol, rest);
             }
         }
         if !cap.desktop_audio {
             for (i, (exe, vol)) in cap.apps.iter().enumerate() {
                 if let Ok((_, s)) = self.add("wasapi_process_output_capture", &format!("App sound {}", i + 1), json!({ "window": window_spec("", "", exe), "priority": 2 })) {
-                    self.sound(s, *vol, tracks(true, false));
+                    self.sound(s, *vol, rest);
                 }
             }
         }
@@ -470,7 +474,7 @@ impl Recorder {
                     None => println!("recorder: mic \"{wanted}\" isn't connected; using the default mic"),
                 }
             }
-            self.sound(mic, vol, tracks(!cap.separate_tracks, cap.separate_tracks));
+            self.sound(mic, vol, tracks(true, false));
             if cap.denoise_mic {
                 let d = self.data(&json!({ "method": "rnnoise" }));
                 // SAFETY: a new filter on our mic source.
