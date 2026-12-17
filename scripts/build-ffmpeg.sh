@@ -53,11 +53,11 @@ PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" ./configure \
   --enable-w32threads --enable-d3d11va --enable-ffnvcodec --enable-nvenc --enable-amf \
   --enable-mediafoundation --enable-schannel --enable-network \
   --enable-indev=lavfi \
-  --enable-filter=fps,setsar,format,scale,aresample,aformat,anull,null,color,testsrc2,setpts,asetpts,trim,atrim,copy,acopy,concat,amix,adelay,atempo,volume,pad,anullsrc \
+  --enable-filter=fps,setsar,format,scale,crop,aresample,aformat,anull,null,color,testsrc2,setpts,asetpts,trim,atrim,copy,acopy,concat,amix,adelay,atempo,volume,pad,anullsrc \
   --enable-encoder=h264_nvenc,h264_amf,h264_mf,hevc_nvenc,hevc_amf,hevc_mf,aac,mjpeg,wrapped_avframe,rawvideo,pcm_s16le \
   --enable-decoder=h264,hevc,aac,aac_fixed,mp3float,pcm_f32le,pcm_s16le,pcm_s24le,pcm_s32le,pcm_u8,vorbis,opus,flac,mjpeg,png,rawvideo,wrapped_avframe \
   --enable-demuxer=concat,mpegts,mov,matroska,hls,aac,h264,pcm_f32le,flv,image2,mjpeg,mp3,wav,ogg,flac \
-  --enable-muxer=segment,mpegts,mp4,mov,matroska,null,image2,mjpeg,adts,hls \
+  --enable-muxer=segment,mpegts,mp4,mov,matroska,null,image2,mjpeg,adts,hls,rawvideo,s16le \
   --enable-parser=h264,hevc,aac,mjpeg,mpegaudio,vorbis,opus,flac \
   --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,h264_metadata \
   --enable-protocol=file,pipe,http,https,tcp,tls,crypto,hls,data,concat \

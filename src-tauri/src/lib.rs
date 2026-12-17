@@ -16,6 +16,7 @@ mod ffmpeg;
 mod games;
 mod icons;
 mod livescore;
+mod marksync;
 mod matches;
 mod montage;
 mod net;
@@ -221,6 +222,31 @@ fn auto_clip_one(app: &AppHandle, mut m: matches::MatchSummary) {
         }
         if saved > 0 {
             trail(&format!("auto-clip: shrank {} auto-clips by {:.0} MB", made.len(), saved as f64 / 1e6));
+            let _ = app.emit("clips-changed", ());
+        }
+    });
+}
+
+/// Puts your clips' kill marks on the kills in the video (marksync.rs), a
+/// few clips a minute, only while no game is open.
+fn sync_kill_marks(app: &AppHandle) {
+    let app = app.clone();
+    let _ = std::thread::Builder::new().name("kill-marks".into()).spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let Some(state) = app.try_state::<AppState>() else { continue };
+        if state.recorder.in_game() {
+            continue;
+        }
+        let Some((ffmpeg, _)) = state.recorder.ffmpeg_tools() else { continue };
+        let root = clip_folder(&app, &state.get());
+        let mut moved = false;
+        for clip in marksync::unchecked(&root).into_iter().take(3) {
+            if state.recorder.in_game() {
+                break;
+            }
+            moved |= marksync::sync_clip(&ffmpeg, &root, &clip).is_some();
+        }
+        if moved {
             let _ = app.emit("clips-changed", ());
         }
     });
@@ -794,6 +820,7 @@ async fn trim_clip(app: AppHandle, state: State<'_, AppState>, path: String, sta
                 kills: info.kills,
                 // The kept part's marks, from its own start.
                 marks: info.marks.as_ref().map(|ms| ms.iter().map(|t| t - start).filter(|t| (0.0..=end - start).contains(t)).collect()),
+                marks_synced: None,
             },
         );
         clips::info(&root, &out, info.kind).ok_or_else(|| "The cut clip wasn't saved.".to_string())
@@ -1407,6 +1434,7 @@ pub fn run() {
             watcher.spawn();
             streamer_worker.spawn();
             watch_clip_folder(&handle);
+            sync_kill_marks(&handle);
             apply_hotkey(&handle, &hotkey);
             if tools::missing().is_empty() {
                 prepare_obs_in_background();
