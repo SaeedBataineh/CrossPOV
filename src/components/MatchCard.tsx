@@ -300,6 +300,9 @@ export function MatchCard({
       </div>
 
       {tiles.length > 0 && <div className="gallery border-t border-white/[0.05] px-4 pt-4 pb-5">{tiles}</div>}
+      {match.autoClipNote && (tiles.length === 0 || !/saved$/.test(match.autoClipNote)) && (
+        <p className="muted small mx-4 mt-0 mb-4">{match.autoClipNote}</p>
+      )}
 
       <div className={open ? "expand open" : "expand"} inert={!open}>
         <div className="expand-inner">

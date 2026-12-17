@@ -206,6 +206,8 @@ pub fn current_log() -> Option<std::path::PathBuf> {
 pub struct LoopReader {
     offset: u64,
     state: Option<Loop>,
+    /// When the log file was made: VALORANT makes it afresh each start.
+    made: Option<std::time::SystemTime>,
 }
 
 impl LoopReader {
@@ -216,11 +218,16 @@ impl LoopReader {
             *self = Self::default();
             return None;
         };
-        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-        if len < self.offset {
-            // Rewritten (VALORANT started again): read it from the top.
+        let meta = f.metadata().ok();
+        let len = meta.as_ref().map_or(0, |m| m.len());
+        let made = meta.and_then(|m| m.created().ok());
+        if len < self.offset || (made.is_some() && self.made.is_some() && made != self.made) {
+            // Rewritten (VALORANT started again): read it from the top. (By
+            // its date too: a new log already longer than the old one would
+            // otherwise be read from the middle, missing the match start.)
             *self = Self::default();
         }
+        self.made = made;
         let mut new = Vec::new();
         if f.seek(SeekFrom::Start(self.offset)).is_ok() && f.take(len - self.offset).read_to_end(&mut new).is_ok() {
             // Up to the last whole line; the rest is read next time.

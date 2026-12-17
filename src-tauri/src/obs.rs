@@ -277,13 +277,17 @@ impl Obs {
         }
     }
 
-    /// Saves the replay buffer; returns the saved file once it's written.
-    pub fn save_replay(&mut self) -> Result<PathBuf, String> {
+    /// Saves the replay buffer; returns the saved file once it's written,
+    /// and how many seconds before now it ends (the encoder's lag).
+    pub fn save_replay(&mut self) -> Result<(PathBuf, f64), String> {
         if self.capture.is_none() {
             return Err("Not recording right now. Clips are saved while a game is open.".into());
         }
         match self.request(json!({ "op": "save" }), Duration::from_secs(30)) {
-            Ok(v) => v["path"].as_str().map(PathBuf::from).ok_or_else(|| "The recorder didn't say where it saved the clip".into()),
+            Ok(v) => {
+                let lag = v["lag_sec"].as_f64().unwrap_or(0.0).clamp(0.0, 30.0);
+                v["path"].as_str().map(|p| (PathBuf::from(p), lag)).ok_or_else(|| "The recorder didn't say where it saved the clip".into())
+            }
             Err(e) if e.starts_with("the encoder is") => {
                 let was_light = self.light;
                 let lag = e.trim_start_matches("the encoder is").trim().split(' ').next().and_then(|n| n.parse::<f64>().ok()).unwrap_or(MAX_LAG_S);
@@ -472,7 +476,7 @@ mod tests {
             separate_tracks: false,
         };
         obs.apply(Some(cap), "Game").unwrap();
-        assert_eq!(obs.save_replay().unwrap(), PathBuf::from("C:/r/Replay.mp4"));
+        assert_eq!(obs.save_replay().unwrap().0, PathBuf::from("C:/r/Replay.mp4"));
         drop(obs);
         server.join().unwrap();
     }

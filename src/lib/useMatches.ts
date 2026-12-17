@@ -27,7 +27,8 @@ export function useMatches() {
     const unlisten: Array<() => void> = [];
     listMatches().then((m) => alive && setMatches(m), () => {});
     matchesStatus().then((s) => alive && setStatus(s), () => {});
-    onMatchFound((m) => setMatches((prev) => [m, ...prev.filter((p) => p.id !== m.id)])).then((u) => unlisten.push(u));
+    // A match comes again once it's auto-clipped (with its note): update it where it is.
+    onMatchFound((m) => setMatches((prev) => (prev.some((p) => p.id === m.id) ? prev.map((p) => (p.id === m.id ? m : p)) : [m, ...prev]))).then((u) => unlisten.push(u));
     onMatchesStatus((s) => setStatus(s)).then((u) => unlisten.push(u));
     streamerStates().then((all) => alive && setStreamers(Object.fromEntries(all.map((s) => [s.matchId, s]))), () => {});
     onStreamersUpdated(putStreamers).then((u) => unlisten.push(u));

@@ -135,46 +135,91 @@ fn skipped_match(app: &AppHandle, m: matches::MatchSummary) {
 
 /// A match's data is in: auto-clips of your multikills, names for the clips
 /// you saved during it (see autoclip.rs). Each new clip shows up in the app.
+/// Matches are cut one at a time, in the order they came in (a match cut
+/// later deletes the recording of the ones before it).
 fn auto_clip_after(app: &AppHandle, m: matches::MatchSummary) {
+    use std::sync::{mpsc, Mutex, OnceLock};
+    static QUEUE: OnceLock<Mutex<mpsc::Sender<matches::MatchSummary>>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<matches::MatchSummary>();
+        let app = app.clone();
+        let _ = std::thread::Builder::new().name("auto-clip".into()).spawn(move || {
+            for m in rx {
+                auto_clip_one(&app, m);
+            }
+        });
+        Mutex::new(tx)
+    });
+    let _ = queue.lock().unwrap_or_else(|e| e.into_inner()).send(m);
+}
+
+fn auto_clip_one(app: &AppHandle, mut m: matches::MatchSummary) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    // FFmpeg comes with the recorder, which may still be downloading.
+    let waited = std::time::Instant::now();
+    let tools = loop {
+        if let Some(t) = state.recorder.ffmpeg_tools() {
+            break Some(t);
+        }
+        if waited.elapsed() > std::time::Duration::from_secs(15 * 60) {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(10));
+    };
+    let settings = state.get();
+    let note_on = |m: &mut matches::MatchSummary, note: String| {
+        m.auto_clip_note = Some(note);
+        if let Ok(dir) = app.path().app_data_dir() {
+            let _ = matches::MatchStore::new(dir.join("matches")).save(m);
+        }
+        let _ = app.emit("match-found", m.clone());
+    };
+    let Some((ffmpeg, detected)) = tools else {
+        trail(&format!("auto-clip: {} on {}: FFmpeg isn't ready, nothing cut", m.mode, m.map));
+        note_on(&mut m, "No auto-clips: CrossPOV's recorder wasn't ready yet".into());
+        return;
+    };
+    let (Ok(work), root) = (app.path().app_local_data_dir(), clip_folder(app, &settings)) else { return };
+    let (made, note) = autoclip::after_match(&m, &settings, &work, &root, &ffmpeg);
+    note_on(&mut m, note);
+    for clip in &made {
+        let _ = app.emit("clip-saved", clip);
+    }
+    if !made.is_empty() && settings.notifications && !state.recorder.in_game() {
+        let what: Vec<String> = made.iter().map(|c| c.moment.clone().unwrap_or_else(|| autoclip::kills_label(c.kills.unwrap_or(0)))).collect();
+        let _ = app.notification().builder().title("Auto-clips saved").body(format!("{} on {}", what.join(", "), m.map)).show();
+    }
+    // Your hotkey clips may have new names now.
+    let _ = app.emit("clips-changed", ());
+    // Auto-clips are cut straight from the recording at its bitrate:
+    // recorded in H.264, a smaller H.265 copy looks the same. Only where
+    // CrossPOV's player plays H.265 and the card makes it, and not when
+    // you picked H.264 yourself. (H.265 recordings are skipped: already small.)
+    let enc = ffmpeg::resolve_encoder(settings.encoder, detected);
+    let wanted = settings.h265_plays && !(settings.codec_chosen && settings.codec == settings::Codec::H264);
+    if made.is_empty() || !wanted || !state.recorder.hevc_ok(enc) {
+        return;
+    }
+    // Its own thread: it waits for the game to close, and the next match
+    // mustn't wait with it.
     let app = app.clone();
-    let _ = std::thread::Builder::new().name("auto-clip".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("auto-clip shrink".into()).spawn(move || {
         let Some(state) = app.try_state::<AppState>() else { return };
-        let settings = state.get();
-        let Some((ffmpeg, detected)) = state.recorder.ffmpeg_tools() else { return };
-        let (Ok(work), root) = (app.path().app_local_data_dir(), clip_folder(&app, &settings)) else { return };
-        let made = autoclip::after_match(&m, &settings, &work, &root, &ffmpeg);
+        // Re-encoding uses the graphics card: wait until no game is open.
+        while state.recorder.in_game() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+        let kbps = ffmpeg::bitrate_kbps_as(&settings, false);
+        let mut saved = 0;
         for clip in &made {
-            let _ = app.emit("clip-saved", clip);
+            match autoclip::shrink_in_place(&ffmpeg, std::path::Path::new(&clip.path), enc, kbps) {
+                Ok(n) => saved += n,
+                Err(e) => trail(&format!("auto-clip: kept {} as it was ({e})", clip.name)),
+            }
         }
-        if !made.is_empty() && settings.notifications && !state.recorder.in_game() {
-            let what: Vec<String> = made.iter().map(|c| c.moment.clone().unwrap_or_else(|| autoclip::kills_label(c.kills.unwrap_or(0)))).collect();
-            let _ = app.notification().builder().title("Auto-clips saved").body(format!("{} on {}", what.join(", "), m.map)).show();
-        }
-        // Your hotkey clips may have new names now.
-        let _ = app.emit("clips-changed", ());
-        // Auto-clips are cut straight from the recording at its bitrate:
-        // recorded in H.264, a smaller H.265 copy looks the same. Only where
-        // CrossPOV's player plays H.265 and the card makes it, and not when
-        // you picked H.264 yourself. (H.265 recordings are skipped: already small.)
-        let enc = ffmpeg::resolve_encoder(settings.encoder, detected);
-        let wanted = settings.h265_plays && !(settings.codec_chosen && settings.codec == settings::Codec::H264);
-        if !made.is_empty() && wanted && state.recorder.hevc_ok(enc) {
-            // Re-encoding uses the graphics card: wait until no game is open.
-            while state.recorder.in_game() {
-                std::thread::sleep(std::time::Duration::from_secs(30));
-            }
-            let kbps = ffmpeg::bitrate_kbps_as(&settings, false);
-            let mut saved = 0;
-            for clip in &made {
-                match autoclip::shrink_in_place(&ffmpeg, std::path::Path::new(&clip.path), enc, kbps) {
-                    Ok(n) => saved += n,
-                    Err(e) => trail(&format!("auto-clip: kept {} as it was ({e})", clip.name)),
-                }
-            }
-            if saved > 0 {
-                trail(&format!("auto-clip: shrank {} auto-clips by {:.0} MB", made.len(), saved as f64 / 1e6));
-                let _ = app.emit("clips-changed", ());
-            }
+        if saved > 0 {
+            trail(&format!("auto-clip: shrank {} auto-clips by {:.0} MB", made.len(), saved as f64 / 1e6));
+            let _ = app.emit("clips-changed", ());
         }
     });
 }

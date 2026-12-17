@@ -99,6 +99,14 @@ pub struct Recorder {
     render_base: u32,
     /// Frames rendered when the session recording started (see `session_lag_sec`).
     session_base: u32,
+    /// Where the session recording writes, its first piece, and when (ms
+    /// since 1970) that piece was named.
+    session_dir: Option<std::path::PathBuf>,
+    session_first: Option<std::path::PathBuf>,
+    session_named_ms: u64,
+    /// Seconds from starting the session recording to its first frame (it
+    /// joins the running encoder at its next keyframe): the least seen.
+    session_skip: Option<f64>,
 }
 
 fn c(s: &str) -> CString {
@@ -167,6 +175,10 @@ impl Recorder {
                 capture: None,
                 render_base: 0,
                 session_base: 0,
+                session_dir: None,
+                session_first: None,
+                session_named_ms: 0,
+                session_skip: None,
             };
             me.reset_video(320, 180, 320, 180, 5)?;
             (me.o.obs_load_all_modules)();
@@ -206,9 +218,16 @@ impl Recorder {
                 self.apply(cap, req["title"].as_str().unwrap_or(""))?;
                 Ok(json!({}))
             }
-            "save" => self.save().map(|p| json!({ "path": p })),
+            "save" => {
+                // How far behind the encoder is: the replay ends that long before now.
+                let lag = self.lag_sec();
+                self.save().map(|p| json!({ "path": p, "lag_sec": lag }))
+            }
             "stats" => Ok(json!({ "text": self.stats() })),
-            "running" => Ok(json!({ "running": self.running(), "lag_sec": self.lag_sec(), "session_lag_sec": self.session_lag_sec() })),
+            "running" => {
+                self.measure_session_start();
+                Ok(json!({ "running": self.running(), "lag_sec": self.lag_sec(), "session_lag_sec": self.session_lag_sec() }))
+            }
             "restart_buffer" => self.start_replay().map(|_| json!({})),
             "show_game" => {
                 if let Some(item) = self.game_item {
@@ -555,8 +574,12 @@ impl Recorder {
     /// the replay buffer uses.
     fn make_session(&mut self, dir: &std::path::Path) {
         let _ = std::fs::create_dir_all(dir);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let now = now_ms();
         let first = dir.join(format!("Session {now}.mkv"));
+        self.session_dir = Some(dir.to_path_buf());
+        self.session_first = Some(first.clone());
+        self.session_named_ms = now;
+        self.session_skip = None;
         let st = self.data(&json!({
             "path": first.to_string_lossy(), "directory": dir.to_string_lossy(), "format": "Session %CCYY-%MM-%DD %hh-%mm-%ss",
             "extension": "mkv", "allow_spaces": true, "split_file": true, "max_time_sec": 300, "max_size_mb": 0
@@ -586,10 +609,53 @@ impl Recorder {
         if self.session.is_null() || unsafe { (self.o.obs_output_active)(self.session) } {
             return;
         }
+        // Its first piece is named for when it starts (the app places the
+        // match's moments by it): made a while ago (before the replay buffer
+        // started), make it afresh with the name of now.
+        if now_ms().saturating_sub(self.session_named_ms) > 250 {
+            if let Some(dir) = self.session_dir.clone() {
+                self.drop_session();
+                self.make_session(&dir);
+                if self.session.is_null() {
+                    return;
+                }
+            }
+        }
         // SAFETY: a plain counter.
         self.session_base = unsafe { (self.o.obs_get_total_frames)() };
         if !unsafe { (self.o.obs_output_start)(self.session) } {
             println!("recorder: the session recording didn't start: {}", text(unsafe { (self.o.obs_output_get_last_error)(self.session) }));
+        }
+    }
+
+    /// Writes when the session recording's first frame really was, beside its
+    /// first piece ("Session <ms>.mkv.start"): frames rendered since it
+    /// started that it never got are the ones before the encoder's next
+    /// keyframe (up to 2 s). Measured over its first two minutes, keeping the
+    /// least (encoding lag only adds to it).
+    fn measure_session_start(&mut self) {
+        let fps = self.capture.as_ref().map_or(0, |c| c.fps);
+        // SAFETY: our session output.
+        if self.session.is_null() || fps == 0 || !unsafe { (self.o.obs_output_active)(self.session) } {
+            return;
+        }
+        if now_ms().saturating_sub(self.session_named_ms) > 120_000 {
+            return;
+        }
+        // SAFETY: plain counters.
+        let (rendered, written) = unsafe { ((self.o.obs_get_total_frames)().wrapping_sub(self.session_base), (self.o.obs_output_get_total_frames)(self.session).max(0) as u32) };
+        if written == 0 {
+            return;
+        }
+        let skip = lag_from(rendered, written, fps).min(5.0);
+        if self.session_skip.is_some_and(|s| s <= skip + 0.004) {
+            return;
+        }
+        self.session_skip = Some(skip);
+        if let Some(first) = &self.session_first {
+            let mut note = first.as_os_str().to_owned();
+            note.push(".start");
+            let _ = std::fs::write(std::path::PathBuf::from(note), format!("{}", self.session_named_ms + (skip * 1000.0) as u64));
         }
     }
 
@@ -738,6 +804,11 @@ impl Recorder {
             (self.o.obs_shutdown)();
         }
     }
+}
+
+/// Now, in ms since 1970.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// Seconds of frames rendered but never encoded.
