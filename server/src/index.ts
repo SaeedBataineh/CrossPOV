@@ -292,7 +292,7 @@ async function streamers(region: string, id: string, url: URL, env: Env, ctx?: E
   const suggested: typeof scan.streams = [];
   for (const s of scan.streams) {
     if (known.has(s.login.toLowerCase())) continue;
-    const puuid = playerForStream(match, s);
+    const puuid = s.noVod ? null : playerForStream(match, s);
     const hit = puuid && !foundPlayers.has(puuid) ? await scannerPick(env, match, puuid, s.login, ttl, ctx) : null;
     if (!hit) {
       suggested.push(s);

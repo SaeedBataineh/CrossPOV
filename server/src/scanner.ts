@@ -28,6 +28,8 @@ export interface ScannerStream {
   delaySec?: number | null;
   /** The agent their HUD showed, when the scanner could tell: names the player (agents are unique per team). */
   agent?: string;
+  /** Live during the match but no saved VOD: nothing to clip, shown so the user knows. */
+  noVod?: boolean;
 }
 
 export interface ScannerResult {

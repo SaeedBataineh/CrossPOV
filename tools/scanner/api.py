@@ -64,6 +64,14 @@ MAX_BODY = 128 * 1024
 MAX_JOBS = 24
 MAX_SKEW_S = 300
 MAX_CANDIDATES = 6
+# A candidate whose channel saves no VOD can't be confirmed from one, so its
+# preview readings alone must be clean: this many agreeing, none against.
+NO_VOD_MIN_AGREE = 4
+NO_VOD_MIN_DISTINCT = 2
+
+
+def strong_without_vod(c) -> bool:
+    return c.agree >= NO_VOD_MIN_AGREE and c.distinct >= NO_VOD_MIN_DISTINCT and c.disagree == 0
 RESULT_TTL_S = 6 * 3600
 # A match's last previews are taken up to PREVIEW_AGE_MS + MAX_DELAY_MS after
 # it ends, and a sweep takes a few minutes to store them. Looking earlier
@@ -237,7 +245,9 @@ class Matcher:
             streams = []
             for c in candidates:
                 found = self.verify_stream(c.login, user_ids.get(c.login, ""), start, rounds, teams, c.team, events, (lineup or {}).get(c.team))
-                if found:
+                # Live without a saved VOD: nothing to clip, but the user hears
+                # they were there instead of nothing (only on clean readings).
+                if found and (not found.get("noVod") or strong_without_vod(c)):
                     streams.append(found)
             result = {"status": "done", "streams": streams, "candidates": len(candidates)}
         except Exception as e:  # keep the service up; the server just gets no matches
@@ -264,7 +274,7 @@ def twitch_vod_checker(client_id: str, secret: str, ytdlp: str):
         """(VOD info, seconds into it where the match starts), or None."""
         r = session.get("https://api.twitch.tv/helix/videos", params={"user_id": user_id, "type": "archive", "first": 10}, timeout=20)
         if not r.ok:
-            return None
+            return False  # couldn't ask: not the same as "no VOD"
         for v in r.json().get("data", []):
             offset = (start - _iso_ms(v["created_at"])) / 1000
             if 0 <= offset <= _duration_s(v["duration"]):
@@ -274,6 +284,8 @@ def twitch_vod_checker(client_id: str, secret: str, ytdlp: str):
     def check(login, user_id, start, rounds, teams, team, events=(), lineup=None):
         auth()
         found = vod_for(user_id, start)
+        if found is None:
+            return {"login": login, "userId": user_id, "displayName": login, "team": team, "noVod": True}
         if not found:
             return None
         v, offset = found

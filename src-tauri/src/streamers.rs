@@ -136,6 +136,9 @@ pub struct Suggested {
     /// Their measured broadcast delay, used to place clips.
     #[serde(default)]
     pub delay_sec: Option<f64>,
+    /// Live during the match but they don't save VODs: nothing to clip, so nothing to pick.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_vod: bool,
 }
 
 /// What the server knows about a match's streamers.
@@ -1408,7 +1411,9 @@ mod tests {
     fn reads_scanner_suggestions_from_the_server() {
         let body = r#"{"matchId":"m","streamers":[],"suggested":[{"login":"streamer_x","team":"Red","delaySec":30}],"scanner":"done"}"#;
         let r: StreamersResponse = serde_json::from_str(body).unwrap();
-        assert_eq!(r.suggested, vec![Suggested { login: "streamer_x".into(), display_name: None, team: "Red".into(), delay_sec: Some(30.0) }]);
+        assert_eq!(r.suggested, vec![Suggested { login: "streamer_x".into(), display_name: None, team: "Red".into(), delay_sec: Some(30.0), no_vod: false }]);
+        let no_vod: StreamersResponse = serde_json::from_str(r#"{"matchId":"m","streamers":[],"suggested":[{"login":"c1zot","team":"Blue","noVod":true}],"scanner":"done"}"#).unwrap();
+        assert!(no_vod.suggested[0].no_vod, "a streamer who saves no VODs is still shown");
         // Older servers send neither field.
         let old: StreamersResponse = serde_json::from_str(r#"{"streamers":[]}"#).unwrap();
         assert!(old.suggested.is_empty() && old.scanner.is_none());
