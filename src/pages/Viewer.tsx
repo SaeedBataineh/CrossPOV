@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, ArrowSquareOut, Camera, CaretLeft, CaretRight, FolderOpen, PencilSimple, Trash } from "@phosphor-icons/react";
-import { PlayerControls, fine, type Range } from "../components/ClipPlayer";
+import { ArrowSquareOut, Camera, CaretLeft, CaretRight, FolderOpen, PencilSimple, Trash } from "@phosphor-icons/react";
+import { PlayerControls, type Range } from "../components/ClipPlayer";
 import { Avatar, cardTitle, renameClip } from "../components/ui";
-import { clipVideoSrc, scrubProxy, findMe, isDesktop, openClip, revealClip, saveFrame, syncStreamerClips, trimClip, type ClipInfo, type MatchStreamers, type MatchSummary } from "../lib/backend";
+import { audioPeaks, clipVideoSrc, scrubProxy, findMe, isDesktop, openClip, revealClip, saveFrame, syncStreamerClips, trimClip, type ClipInfo, type MatchStreamers, type MatchSummary } from "../lib/backend";
 import { result, resultColor } from "../lib/matchInfo";
 import { findPairs, fightMarks, matchOf, pairsWith, vodLink } from "../lib/pairs";
 import type { Settings } from "../lib/settings";
@@ -46,6 +46,23 @@ function useScrubProxy(clip: ClipInfo | undefined, enabled: boolean) {
     };
   }, [path, enabled]);
   return src;
+}
+
+/** The clip's sound for the waveform, read in the background once it's playing. */
+function useAudioPeaks(clip: ClipInfo | undefined, enabled: boolean) {
+  const [peaks, setPeaks] = useState<number[] | null>(null);
+  const path = clip?.path;
+  useEffect(() => {
+    setPeaks(null);
+    if (!path || !enabled) return;
+    let alive = true;
+    const t = setTimeout(() => void audioPeaks(path).then((p) => alive && setPeaks(p)), 600);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [path, enabled]);
+  return peaks;
 }
 
 /** Where the video would be, when it can't play inside the app. */
@@ -180,12 +197,15 @@ export default function Viewer({
   const theirSrc = useVideoSrc(theirs);
   const src = view === "mine" ? mineSrc : theirSrc;
   const proxySrc = useScrubProxy(view === "both" ? undefined : shownClip, Boolean(src));
+  const peaks = useAudioPeaks(view === "both" ? undefined : shownClip, Boolean(src));
+  /** The shown clip's keyframes: a trim that starts on one is copied, not re-encoded. */
+  const keyframes = useRef<number[]>([]);
   const video = useRef<HTMLVideoElement>(null);
   const box = useRef<HTMLDivElement>(null);
   /** The part to keep while cutting; null when not cutting. */
   const [trim, setTrim] = useState<Range | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const saveRef = useRef<((exact: boolean) => void) | null>(null);
+  const saveRef = useRef<(() => void) | null>(null);
   useEffect(() => setTrim(null), [clip, view]);
 
   const match = matchOf(clip, matches) ?? (pair ? matchOf(pair.mine, matches) : undefined);
@@ -212,10 +232,10 @@ export default function Viewer({
       if (e.key === "Escape") onBack();
       else if (e.key === "[" && prev) onOpen(prev);
       else if (e.key === "]" && next) onOpen(next);
-      // While cutting: Enter is Quick save, Shift+Enter the exact Save cut.
+      // While trimming: Enter saves.
       else if (e.key === "Enter" && saveRef.current && !(e.target instanceof HTMLButtonElement)) {
         e.preventDefault();
-        saveRef.current(e.shiftKey);
+        saveRef.current();
       }
     };
     window.addEventListener("keydown", key);
@@ -248,12 +268,18 @@ export default function Viewer({
   /** The clip on screen, the one a cut uses. */
   const target = shownClip ?? clip;
 
-  async function saveCut(exact: boolean) {
+  /**
+   * One Save: an instant copy (no quality loss) when the trim starts on or just
+   * after a keyframe, else a frame-exact re-encode on the graphics card.
+   */
+  async function saveCut() {
     if (!trim) return;
-    setBusy(exact ? "Saving an exact cut…" : "Saving…");
+    const before = keyframes.current.filter((k) => k <= trim.start + 0.02);
+    const exact = !before.length || trim.start - Math.max(...before) > 0.3;
+    setBusy("Saving…");
     try {
       const saved = await trimClip(target.path, trim.start, trim.end, exact);
-      notify(`Saved the cut (${formatSize(saved.sizeBytes)}). The original is kept.`, "good");
+      notify(`Saved the trimmed clip (${formatSize(saved.sizeBytes)}). The original is kept.`, "good");
       onChanged();
       onOpen(saved);
     } catch (err) {
@@ -264,7 +290,7 @@ export default function Viewer({
   }
 
   // Enter / Shift+Enter reach the cut through this (null when not cutting or busy).
-  saveRef.current = trim && !busy ? (exact: boolean) => void saveCut(exact) : null;
+  saveRef.current = trim && !busy ? () => void saveCut() : null;
 
   async function frame() {
     const at = video.current?.currentTime ?? 0;
@@ -355,22 +381,12 @@ export default function Viewer({
                     trim={trim}
                     onTrim={setTrim}
                     canTrim={isDesktop}
+                    peaks={peaks}
+                    onSave={() => void saveCut()}
+                    saving={busy}
+                    onKeyframes={(k) => (keyframes.current = k)}
                   />
                   </div>
-                  {trim && (
-                    <div className="cut-panel" role="group" aria-label="Cut">
-                      <div className="cut-range">
-                        <b className="row" style={{ gap: 6 }}>Keep {fine(trim.start)} <ArrowRight size={14} weight="bold" aria-label="to" /> {fine(trim.end)}</b>
-                        <span className="muted">{(trim.end - trim.start).toFixed(1)} s · drag the blue handles, or press I / O at the playhead</span>
-                      </div>
-                      <div className="row-wrap" style={{ gap: 8 }}>
-                        <button type="button" className="btn primary sm-btn" disabled={Boolean(busy)} onClick={() => void saveCut(true)} title="Re-encodes on your graphics card: frame-exact, a few seconds (Shift+Enter)">Save cut</button>
-                        <button type="button" className="btn quiet sm-btn" disabled={Boolean(busy)} onClick={() => void saveCut(false)} title="Instant, no quality loss; starts on the nearest keyframe (up to ~1 s early) (Enter)">Quick save</button>
-                        <button type="button" className="linkish muted small" onClick={() => setTrim(null)}>Cancel (Esc)</button>
-                        {busy && <span className="muted small" role="status">{busy}</span>}
-                      </div>
-                    </div>
-                  )}
                 </>
               ) : (
                 <NoVideo clip={shownClip} onOutside={run(() => openClip(shownClip.path))} />

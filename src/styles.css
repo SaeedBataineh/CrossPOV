@@ -1094,3 +1094,44 @@ button, a, [role="tab"] { -webkit-tap-highlight-color: transparent; touch-action
 @media (prefers-reduced-motion: reduce) {
   .player-wrap:fullscreen > .pc.fs, .fs-track, .fs-knob { transition: none; }
 }
+
+/* ---------- Player: one timeline, trim always there ----------
+   The timeline (fights, pictures, sound) sits on top; one slim row of
+   controls under it. Dragging either end of the pictures starts a trim, and
+   the trim shows plainly: hatched-out ends, a glowing blue frame with times
+   on its handles, a blue outline round the video, and Undo / Save. */
+.pc { gap: 6px; padding: 10px 14px 6px; }
+.pc-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; }
+.pc-left { gap: 6px; }
+.pc-right { gap: 4px; }
+.pc-btn.play { width: 36px; height: 36px; margin: 0 4px 0 0; }
+.pc-time { min-width: 0; margin-left: 4px; color: var(--text); white-space: nowrap; }
+.pc-time .total { color: var(--dim); }
+.pc-rate { padding: 2px 7px; border-radius: 6px; background: var(--raised); color: var(--text-2); font: 600 11.5px/1.4 var(--mono); }
+.pc-hint { margin-right: 8px; color: var(--dim); font-size: 12.5px; white-space: nowrap; }
+.pc-trim { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid var(--accent-line); border-radius: 8px; background: var(--accent-bg); color: var(--accent-hi); font-size: 13px; white-space: nowrap; }
+.pc-trim b { font: 600 12.5px var(--mono); color: var(--text); }
+.pc-trim span { color: var(--accent-hi); font: 500 12px var(--mono); }
+.pc-text-btn { height: 34px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 13px; font-weight: 600; }
+.pc-text-btn:hover { color: var(--text); background: var(--raised); }
+.pc-save { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 16px; margin-right: 6px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font-size: 13px; font-weight: 700; }
+.pc-save:hover { background: var(--accent-hi); }
+.pc-saving { margin-right: 8px; color: var(--muted); font-size: 12.5px; }
+.tl-wave { display: block; width: 100%; margin-top: 4px; }
+/* Not trimming: the ends are grey tabs you can grab; no frame. */
+.tl-sel { border-color: transparent; }
+.tl-handle { background: rgba(255, 255, 255, 0.3); }
+.tl-handle:hover { background: rgba(255, 255, 255, 0.5); }
+/* Trimming. */
+.tl.cutting .tl-dim { background: repeating-linear-gradient(135deg, rgba(9, 9, 11, 0.88) 0 6px, rgba(9, 9, 11, 0.7) 6px 12px); }
+.tl.cutting .tl-sel { border-width: 3px; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(59, 158, 255, 0.22), 0 0 18px rgba(59, 158, 255, 0.35); }
+.tl.cutting .tl-handle { width: 14px; }
+.tl-handle-tip { position: absolute; bottom: calc(100% + 5px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 5px; background: var(--accent); color: #fff; font: 600 10.5px/1.3 var(--mono); white-space: nowrap; pointer-events: none; }
+.player-wrap:has(.tl.cutting) .video-box { box-shadow: 0 0 0 2px var(--accent); }
+@container (max-width: 780px) {
+  .pc-bar { display: flex; }
+  .pc-hint { display: none; }
+}
+@container (max-width: 620px) {
+  .pc-trim span { display: none; }
+}
