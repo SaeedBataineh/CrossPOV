@@ -93,6 +93,11 @@ pub struct MatchSummary {
     /// "No auto-clips: ..."). Set by the app after cutting; None: not yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_clip_note: Option<String>,
+    /// How far this PC's clock was ahead of the server's (ms, negative:
+    /// behind) when the match was fetched, if 3 s or more. `started_at` is
+    /// the server's time; recordings are on the PC's clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pc_clock_ahead_ms: Option<i64>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -206,6 +211,9 @@ fn get_json<T: serde::de::DeserializeOwned>(server: &str, path: &str, query: &[(
         req = req.query(*k, *v);
     }
     let mut res = req.call().map_err(|e| crate::net_error(&e.to_string()))?;
+    if let Some(date) = res.headers().get("date").and_then(|d| d.to_str().ok()) {
+        note_server_time(date);
+    }
     let status = res.status().as_u16();
     if status == 200 {
         res.body_mut().read_json::<T>().map_err(|e| format!("Unexpected answer from the server: {e}"))
@@ -234,6 +242,26 @@ pub fn missed(recent: &[RecentMatch], known: &dyn Fn(&str) -> bool, latest_id: &
         .collect();
     out.sort_by_key(|(at, _)| *at);
     out.into_iter().rev().take(3).rev().map(|(_, r)| r).collect()
+}
+
+/// How far this PC's clock is ahead of the server's, by the last answer's
+/// Date header (whole seconds, so only 3 s or more counts).
+static CLOCK_AHEAD: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
+
+fn note_server_time(date: &str) {
+    let Ok(t) = time::OffsetDateTime::parse(date, &time::format_description::well_known::Rfc2822) else { return };
+    let server = (t.unix_timestamp_nanos() / 1_000_000) as i64 + 500; // the middle of its second
+    let ahead = now_ms() as i64 - server;
+    let mut last = CLOCK_AHEAD.lock().unwrap_or_else(|e| e.into_inner());
+    if ahead.abs() >= 30_000 && last.is_none_or(|l| (l - ahead).abs() > 10_000) {
+        crate::trail(&format!("match check: this PC's clock is {:.0} s {} the server's; auto-clips allow for it", (ahead.abs() as f64) / 1000.0, if ahead > 0 { "ahead of" } else { "behind" }));
+    }
+    *last = Some(ahead);
+}
+
+/// `CLOCK_AHEAD` when it's big enough to matter.
+pub fn pc_clock_ahead() -> Option<i64> {
+    CLOCK_AHEAD.lock().unwrap_or_else(|e| e.into_inner()).filter(|a| a.abs() >= 3_000)
 }
 
 /// When this app started (ms since 1970).
@@ -471,6 +499,7 @@ impl MatchWatcher {
         if !self.store.has(&m.id) {
             // Any match before it that was never seen goes first.
             self.catch_up(&s, &m);
+            m.pc_clock_ahead_ms = pc_clock_ahead();
             self.store.measure_clock(&mut m);
             self.store.save(&m)?;
             (self.listener)(MatchEvent::Found(m.clone()));
@@ -495,6 +524,7 @@ impl MatchWatcher {
             match fetch_match(&s.server_url, &region, &r.id) {
                 Ok(mut m) if !is_skipped(&m) => {
                     crate::trail(&format!("match check: found a match that was missed: {} on {} ({})", m.mode, m.map, m.id));
+                    m.pc_clock_ahead_ms = pc_clock_ahead();
                     self.store.measure_clock(&mut m);
                     if self.store.save(&m).is_ok() {
                         (self.listener)(MatchEvent::Found(m));
