@@ -24,6 +24,7 @@ const Clips = lazy(() => import("./pages/Clips"));
 const Streamers = lazy(() => import("./pages/Streamers"));
 const SettingsPage = lazy(() => import("./pages/Settings"));
 const Viewer = lazy(() => import("./pages/Viewer"));
+const Editor = lazy(() => import("./pages/Editor"));
 
 const PAGES: Page[] = ["home", "clips", "streamers", "settings"];
 
@@ -48,7 +49,13 @@ export default function App() {
   }, []);
   /** Which Settings section opens, e.g. Account from "Add your Riot ID". */
   const [settingsTab, setSettingsTab] = useState<SettingsSection | undefined>(undefined);
+  /** The video editor, over everything, and the clip it was opened with. */
+  const [editing, setEditing] = useState<{ seed: ClipInfo | null } | null>(null);
   const setPage = useCallback((p: Page, section?: SettingsSection) => {
+    if (p === "editor") {
+      setEditing({ seed: null });
+      return;
+    }
     setPageState(p);
     setSettingsTab(section);
     setViewing(null);
@@ -114,7 +121,32 @@ export default function App() {
   const closeViewer = useCallback(() => setViewing(null), [setViewing]);
   const order = browse ? browse.map((p) => recorder.clips.find((c) => c.path === p)).filter((c): c is ClipInfo => Boolean(c)) : undefined;
   const search = !viewing && page === "home" ? "Search maps, agents, players, streamers" : !viewing && page === "clips" ? "Search clips" : undefined;
-  const title = viewing ? "Clip" : { home: "Home", clips: "Clips", streamers: "Streamers", settings: "Settings" }[page];
+  const title = viewing ? "Clip" : { home: "Home", clips: "Clips", editor: "Editor", streamers: "Streamers", settings: "Settings" }[page];
+
+  if (editing) {
+    return (
+      <>
+        <div className="app" inert={blocked}>
+          <Suspense fallback={<p className="muted">Loading…</p>}>
+            <PageGuard onBack={() => setEditing(null)}>
+              <Editor
+                clips={recorder.clips}
+                seed={editing.seed}
+                onBack={() => setEditing(null)}
+                onExported={() => recorder.refreshClips()}
+                notify={recorder.notify}
+                show={recorder.show}
+              />
+            </PageGuard>
+          </Suspense>
+          <ToastView toast={recorder.toast} onAct={recorder.act} onHold={recorder.setHeld} />
+          <ContextMenuHost />
+          <DialogHost />
+        </div>
+        <UpdateGate status={update} />
+      </>
+    );
+  }
 
   return (
     <>
@@ -184,6 +216,7 @@ export default function App() {
                   recorder.refreshClips();
                 }}
                 onChanged={recorder.refreshClips}
+                onEdit={(c) => setEditing({ seed: c })}
                 notify={recorder.notify}
                 show={recorder.show}
               />

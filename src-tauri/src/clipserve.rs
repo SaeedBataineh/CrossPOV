@@ -54,7 +54,32 @@ pub fn url_for(path: PathBuf) -> Option<String> {
             id
         }
     };
-    Some(format!("http://127.0.0.1:{}/{}/{id}.mp4", s.port, s.key))
+    Some(format!("http://127.0.0.1:{}/{}/{id}.{}", s.port, s.key, ext_of(&path_of(&files, id))))
+}
+
+fn path_of(files: &HashMap<u64, PathBuf>, id: u64) -> PathBuf {
+    files.get(&id).cloned().unwrap_or_default()
+}
+
+/// The file's own extension for its link ("mp4" when it has none we know), so
+/// the player knows a song from a clip.
+fn ext_of(path: &std::path::Path) -> &'static str {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    ["mp4", "m4a", "mp3", "wav", "aac", "ogg", "opus", "flac"].into_iter().find(|e| *e == ext).unwrap_or("mp4")
+}
+
+/// What the file is, for the player.
+fn content_type(path: &std::path::Path) -> &'static str {
+    match ext_of(path) {
+        "m4a" => "audio/mp4",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "aac" => "audio/aac",
+        "ogg" => "audio/ogg",
+        "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        _ => "video/mp4",
+    }
 }
 
 /// One connection: requests one after another (the player reuses it).
@@ -107,7 +132,8 @@ fn respond(out: &mut TcpStream, method: &str, target: &str, range: Option<&str>)
             b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Max-Age: 600\r\nContent-Length: 0\r\n\r\n",
         );
     }
-    let file =file_for(target).filter(|_| method == "GET" || method == "HEAD");
+    let file = file_for(target).filter(|_| method == "GET" || method == "HEAD");
+    let kind = file.as_deref().map(content_type).unwrap_or("video/mp4");
     let Some(mut f) = file.and_then(|p| File::open(p).ok()) else {
         return out.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
     };
@@ -118,7 +144,7 @@ fn respond(out: &mut TcpStream, method: &str, target: &str, range: Option<&str>)
     let count = end + 1 - start;
     let status = if range.is_some() { "206 Partial Content" } else { "200 OK" };
     let mut head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: {count}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range\r\n"
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nAccept-Ranges: bytes\r\nContent-Length: {count}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range\r\n"
     );
     if range.is_some() {
         head.push_str(&format!("Content-Range: bytes {start}-{end}/{len}\r\n"));
@@ -133,12 +159,12 @@ fn respond(out: &mut TcpStream, method: &str, target: &str, range: Option<&str>)
     out.flush()
 }
 
-/// The clip a request is for: "/<key>/<n>.mp4", only files handed out by `url_for`.
+/// The file a request is for: "/<key>/<n>.<ext>", only files handed out by `url_for`.
 fn file_for(target: &str) -> Option<PathBuf> {
     let s = server()?;
     let path = target.split('?').next()?;
     let rest = path.strip_prefix('/')?.strip_prefix(s.key.as_str())?.strip_prefix('/')?;
-    let id: u64 = rest.strip_suffix(".mp4")?.parse().ok()?;
+    let id: u64 = rest.split_once('.').map_or(rest, |(n, _)| n).parse().ok()?;
     s.files.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned()
 }
 
@@ -208,6 +234,14 @@ mod tests {
         assert!(part.starts_with("HTTP/1.1 206"), "{part}");
         assert!(part.contains("Content-Range: bytes 2-4/10") && part.ends_with("234"), "{part}");
         assert!(get("/wrong-key/1.mp4", "").starts_with("HTTP/1.1 404"));
+        assert!(part.contains("Content-Type: video/mp4"), "{part}");
+        // A song added in the editor plays as what it is.
+        let song = dir.join("song.mp3");
+        std::fs::write(&song, b"ID3abcdef").unwrap();
+        let song_url = url_for(song).unwrap();
+        assert!(song_url.ends_with(".mp3"), "{song_url}");
+        let song_part = get(&format!("/{}", song_url.splitn(4, '/').nth(3).unwrap()), "");
+        assert!(song_part.starts_with("HTTP/1.1 200") && song_part.contains("Content-Type: audio/mpeg"), "{song_part}");
         // The page's range request for the index is allowed.
         let addr = url.trim_start_matches("http://").split('/').next().unwrap().to_string();
         let mut c = TcpStream::connect(addr).unwrap();

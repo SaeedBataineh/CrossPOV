@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowSquareOut, Camera, CaretLeft, CaretRight, FolderOpen, PencilSimple, Trash } from "@phosphor-icons/react";
+import { ArrowSquareOut, Camera, CaretLeft, CaretRight, FilmSlate, FolderOpen, PencilSimple, Trash } from "@phosphor-icons/react";
 import { PlayerControls, type Range } from "../components/ClipPlayer";
 import { Avatar, cardTitle, renameClip } from "../components/ui";
 import { audioPeaks, clipVideoSrc, scrubProxy, findMe, isDesktop, openClip, revealClip, saveFrame, syncStreamerClips, trimClip, type ClipInfo, type MatchStreamers, type MatchSummary } from "../lib/backend";
@@ -166,6 +166,7 @@ export default function Viewer({
   onOpen,
   onDeleted,
   onChanged,
+  onEdit,
   notify,
   show,
 }: {
@@ -181,6 +182,8 @@ export default function Viewer({
   onDeleted: () => void;
   /** A new clip was saved (a cut): refresh the list. */
   onChanged: () => void;
+  /** Opens the video editor with this clip on its timeline. */
+  onEdit?: (c: ClipInfo) => void;
   notify: (text: string, tone: "good" | "bad" | "info") => void;
   show: ShowToast;
 }) {
@@ -319,6 +322,7 @@ export default function Viewer({
         <h1 className="ellipsis" title="Double-click to rename" onDoubleClick={() => void renameClip(clip)}>{cardTitle(clip)}</h1>
         <span className="spacer" />
         <span className="viewer-acts">
+          {isDesktop && onEdit && /\.mp4$/i.test(clip.path) && <button type="button" className="icon-act" onClick={() => onEdit(clip)} title="Open in the editor" aria-label="Open this clip in the video editor"><FilmSlate size={17} aria-hidden /></button>}
           <button type="button" className="icon-act" onClick={() => void renameClip(clip)} title="Rename" aria-label="Rename this clip"><PencilSimple size={17} aria-hidden /></button>
           {isDesktop && <button type="button" className="icon-act" onClick={() => void frame()} title="Save this frame as a full-size picture" aria-label="Save this frame as a picture"><Camera size={17} aria-hidden /></button>}
           {isDesktop && <button type="button" className="icon-act" onClick={run(() => revealClip(clip.path))} title="Show in folder" aria-label="Show in folder"><FolderOpen size={17} aria-hidden /></button>}
