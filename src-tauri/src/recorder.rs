@@ -608,6 +608,10 @@ impl Recorder {
             }
             s.save_replay()?
         };
+        // The replay ends where the encoder was, a little behind the key press
+        // when it's busy: the clip's kill marks count from its real end.
+        let (saved, lag) = saved;
+        let pressed = pressed.saturating_sub((lag * 1000.0) as u64);
         let ext = saved.extension().and_then(|e| e.to_str()).unwrap_or(container_ext(settings.format)).to_string();
         let out = new_clip_path(clip_root, &ext)?;
         // OBS writes an MP4's index at the end; the app's player loads clips in

@@ -89,6 +89,10 @@ pub struct MatchSummary {
     /// `valolog::VERSION` when `clock_zero_ms` was worked out (0: before 0.10.10).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub clock_version: u32,
+    /// What auto-clip did with this match, shown on it ("2 auto-clips saved",
+    /// "No auto-clips: ..."). Set by the app after cutting; None: not yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_clip_note: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -148,6 +152,43 @@ pub fn split_riot_id(riot_id: &str) -> Option<(String, String)> {
 /// Asks the server for the user's latest match.
 pub fn fetch_latest(server: &str, region: &str, riot_id: &str) -> Result<MatchSummary, String> {
     let (name, tag) = split_riot_id(riot_id).ok_or("Enter your Riot ID as Name#TAG in Settings.")?;
+    let body: LatestResponse = get_json(server, "/api/latest-match", &[("region", region), ("name", &name), ("tag", &tag)])?;
+    Ok(body.match_)
+}
+
+/// A match in the server's light list of recent ones.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentMatch {
+    pub id: String,
+    #[serde(default)]
+    pub map: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub started_at: String,
+}
+
+#[derive(Deserialize)]
+struct RecentResponse {
+    matches: Vec<RecentMatch>,
+}
+
+/// The user's last 10 matches (ids only, newest first).
+pub fn fetch_recent(server: &str, region: &str, riot_id: &str) -> Result<Vec<RecentMatch>, String> {
+    let (name, tag) = split_riot_id(riot_id).ok_or("Enter your Riot ID as Name#TAG in Settings.")?;
+    let body: RecentResponse = get_json(server, "/api/recent-matches", &[("region", region), ("name", &name), ("tag", &tag)])?;
+    Ok(body.matches)
+}
+
+/// One match, whole.
+pub fn fetch_match(server: &str, region: &str, id: &str) -> Result<MatchSummary, String> {
+    let safe: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let body: LatestResponse = get_json(server, &format!("/api/match/{}/{safe}", region.to_lowercase()), &[])?;
+    Ok(body.match_)
+}
+
+fn get_json<T: serde::de::DeserializeOwned>(server: &str, path: &str, query: &[(&str, &str)]) -> Result<T, String> {
     // Windows' own TLS and certificate store; if the PC's DNS can't find the
     // server, the address is looked up over HTTPS instead (net.rs).
     let agent = crate::net::agent(
@@ -159,18 +200,15 @@ pub fn fetch_latest(server: &str, region: &str, riot_id: &str) -> Result<MatchSu
             .user_agent(crate::USER_AGENT)
             .build(),
     );
-    let url = format!("{}/api/latest-match", server.trim_end_matches('/'));
-    let mut res = agent
-        .get(&url)
-        .query("region", region)
-        .query("name", &name)
-        .query("tag", &tag)
-        .call()
-        .map_err(|e| crate::net_error(&e.to_string()))?;
+    let url = format!("{}{path}", server.trim_end_matches('/'));
+    let mut req = agent.get(&url);
+    for (k, v) in query {
+        req = req.query(*k, *v);
+    }
+    let mut res = req.call().map_err(|e| crate::net_error(&e.to_string()))?;
     let status = res.status().as_u16();
     if status == 200 {
-        let body: LatestResponse = res.body_mut().read_json().map_err(|e| format!("Unexpected answer from the server: {e}"))?;
-        Ok(body.match_)
+        res.body_mut().read_json::<T>().map_err(|e| format!("Unexpected answer from the server: {e}"))
     } else {
         let msg = res
             .body_mut()
@@ -179,6 +217,29 @@ pub fn fetch_latest(server: &str, region: &str, riot_id: &str) -> Result<MatchSu
             .unwrap_or_else(|_| format!("Server error ({status})"));
         Err(msg)
     }
+}
+
+/// The recent matches to fetch whole because they were never seen: the
+/// server only gives the latest match, and one played right before it can
+/// be missed (a failed check, a short match, the game closed early). Only
+/// matches that started while the app was running (their recording may still
+/// be there), oldest first, at most 3. `latest`: the newest match's start.
+pub fn missed(recent: &[RecentMatch], known: &dyn Fn(&str) -> bool, latest_id: &str, since_ms: u64) -> Vec<RecentMatch> {
+    let start = |r: &RecentMatch| time::OffsetDateTime::parse(&r.started_at, &time::format_description::well_known::Rfc3339).ok().map(|t| (t.unix_timestamp_nanos() / 1_000_000) as u64);
+    let mut out: Vec<(u64, RecentMatch)> = recent
+        .iter()
+        .filter(|r| r.id != latest_id && !known(&r.id) && !is_skipped_mode(&r.mode) && !r.map.to_lowercase().contains("skirmish"))
+        .filter_map(|r| Some((start(r)?, r.clone())))
+        .filter(|(at, _)| *at >= since_ms)
+        .collect();
+    out.sort_by_key(|(at, _)| *at);
+    out.into_iter().rev().take(3).rev().map(|(_, r)| r).collect()
+}
+
+/// When this app started (ms since 1970).
+fn app_started_ms() -> u64 {
+    static AT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *AT.get_or_init(now_ms)
 }
 
 /// Deathmatch, Team Deathmatch ("hurm") and Skirmish: not checked for. They
@@ -297,8 +358,9 @@ impl MatchStore {
 
 /// How often to ask while the game is open.
 const IN_GAME_EVERY: Duration = Duration::from_secs(5 * 60);
-/// After the game closes: one check soon, one a few minutes later (match data can lag).
-const AFTER_CLOSE: [Duration; 2] = [Duration::from_secs(30), Duration::from_secs(5 * 60)];
+/// After the game closes: one check soon, then a few more as match data can
+/// lag (seen: over 5 minutes; the recording is kept 90 minutes).
+const AFTER_CLOSE: [Duration; 4] = [Duration::from_secs(30), Duration::from_secs(5 * 60), Duration::from_secs(15 * 60), Duration::from_secs(30 * 60)];
 const TICK: Duration = Duration::from_secs(15);
 
 /// Whether to ask the server now. `failures` in a row stretch the wait (up to 4x),
@@ -333,6 +395,7 @@ pub struct MatchWatcher {
 
 impl MatchWatcher {
     pub fn new(store: MatchStore, settings: Settings, listener: MatchListener) -> Self {
+        app_started_ms();
         let configured = split_riot_id(&settings.riot_id).is_some();
         Self {
             store,
@@ -406,11 +469,41 @@ impl MatchWatcher {
             return Ok(None);
         }
         if !self.store.has(&m.id) {
+            // Any match before it that was never seen goes first.
+            self.catch_up(&s, &m);
             self.store.measure_clock(&mut m);
             self.store.save(&m)?;
             (self.listener)(MatchEvent::Found(m.clone()));
         }
         Ok(Some(m))
+    }
+
+    /// Fetches and hands on the matches played since the app started that
+    /// were never seen (see `missed`).
+    fn catch_up(&self, s: &Settings, latest: &MatchSummary) {
+        let region = if latest.region.is_empty() { s.region.clone() } else { latest.region.to_lowercase() };
+        let recent = match fetch_recent(&s.server_url, &region, &s.riot_id) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("match check: recent matches: {e}");
+                return;
+            }
+        };
+        // A few minutes' slack: a match found just as the app started.
+        let since = app_started_ms().saturating_sub(10 * 60_000);
+        for r in missed(&recent, &|id| self.store.has(id), &latest.id, since) {
+            match fetch_match(&s.server_url, &region, &r.id) {
+                Ok(mut m) if !is_skipped(&m) => {
+                    crate::trail(&format!("match check: found a match that was missed: {} on {} ({})", m.mode, m.map, m.id));
+                    self.store.measure_clock(&mut m);
+                    if self.store.save(&m).is_ok() {
+                        (self.listener)(MatchEvent::Found(m));
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => crate::trail(&format!("match check: couldn't fetch missed match {}: {e}", r.id)),
+            }
+        }
     }
 
     pub fn spawn(&self) {
@@ -473,7 +566,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn asks_every_5_minutes_in_game_then_twice_after() {
+    fn catches_up_on_matches_played_since_the_app_started() {
+        let r = |id: &str, mode: &str, at: &str| RecentMatch { id: id.into(), map: "Bind".into(), mode: mode.into(), started_at: at.into() };
+        let recent = vec![
+            r("latest", "Competitive", "2026-12-17T07:00:00Z"),
+            r("dm", "Deathmatch", "2026-12-17T06:50:00Z"),
+            r("missed", "Swiftplay", "2026-12-17T06:30:00Z"),
+            r("known", "Competitive", "2026-12-17T06:00:00Z"),
+            r("before-app", "Competitive", "2026-12-17T04:00:00Z"),
+        ];
+        let since = 1_797_483_600_000; // 2026-12-17T05:00:00Z
+        let got = missed(&recent, &|id| id == "known", "latest", since);
+        assert_eq!(got.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["missed"]);
+    }
+
+    #[test]
+    fn asks_every_5_minutes_in_game_then_a_few_times_after() {
         let m = |x: u64| Some(Duration::from_secs(x * 60));
         let s = |x: u64| Some(Duration::from_secs(x));
         assert!(check_due(true, None, None, 0, 0), "first check right away");
@@ -483,7 +591,9 @@ mod tests {
         assert!(check_due(false, m(1), s(30), 0, 0), "30 s after closing");
         assert!(!check_due(false, m(1), m(3), 1, 0));
         assert!(check_due(false, m(5), m(5), 1, 0), "once more after 5 min");
-        assert!(!check_due(false, m(60), m(60), 2, 0), "then stops");
+        assert!(check_due(false, m(10), m(15), 2, 0), "15 min after closing");
+        assert!(check_due(false, m(15), m(30), 3, 0), "30 min after closing");
+        assert!(!check_due(false, m(60), m(60), 4, 0), "then stops");
         assert!(!check_due(false, None, None, 0, 0), "game never ran: never asks");
         assert!(!check_due(true, m(5), None, 0, 1), "a failure doubles the wait");
         assert!(check_due(true, m(20), None, 0, 9), "at most 4x");

@@ -323,6 +323,8 @@ export interface MatchSummary {
   clockZeroMs?: number | null;
   /** How `clockZeroMs` was found: "rounds" (to a few hundredths), "ingame" (about a second) or "guess". */
   clockSource?: "rounds" | "ingame" | "guess" | null;
+  /** What auto-clip did with this match ("2 auto-clips saved", "No auto-clips: ..."), once it's done. */
+  autoClipNote?: string | null;
 }
 
 export interface MatchesStatus {

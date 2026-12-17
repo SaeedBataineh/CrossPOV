@@ -38,7 +38,9 @@ const AFTER_MS: u64 = 6_000;
 /// in competitive (median of those 7: 123 s), about 30 s without agent select.
 const GUESS_LATE_MS: u64 = 115_000;
 const GUESS_LATE_NO_AGENT_SELECT_MS: u64 = 30_000;
-/// Room the pieces need to start: 45 minutes at the bitrate, plus this.
+/// Room the pieces need to start: 10 minutes at the bitrate, plus this.
+/// (It asked for 45 minutes before 1.1.8, so a nearly full drive skipped
+/// whole matches; now it records until `LAST_BYTES` is left.)
 const SPARE_BYTES: u64 = 2_000_000_000;
 /// Once recording, it only stops below this (its own pieces use space, and
 /// stopping mid-match would lose the rest of the match's auto-clips).
@@ -68,6 +70,7 @@ pub fn wanted_session(work: &Path, settings: &Settings, game: Option<&Game>, rec
             if !recording || free < LAST_BYTES {
                 note_low_space(free, need);
             }
+            gap(Gap::LowSpace);
             None
         }
         _ => Some(session_dir(work)),
@@ -95,9 +98,33 @@ fn in_match() -> bool {
     }
 }
 
-/// 45 minutes at `kbps` (video and sound), plus spare room.
+/// Why a match's recording has a hole: kept a few hours, to say on the
+/// match why it has no auto-clips.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Gap {
+    LowSpace,
+}
+
+static GAPS: std::sync::Mutex<Vec<(u64, Gap)>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes that the match isn't being recorded now, and why.
+fn gap(why: Gap) {
+    let now = ms(SystemTime::now());
+    let mut gaps = GAPS.lock().unwrap_or_else(|e| e.into_inner());
+    gaps.retain(|&(at, _)| now.saturating_sub(at) < 4 * 3_600_000);
+    if gaps.last().is_none_or(|&(at, w)| w != why || now.saturating_sub(at) > 10_000) {
+        gaps.push((now, why));
+    }
+}
+
+/// Why nothing was recorded between `from` and `to` (wall ms), if known.
+fn gap_between(from: u64, to: u64) -> Option<Gap> {
+    GAPS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|&&(at, _)| at + 60_000 >= from && at <= to).map(|&(_, w)| w)
+}
+
+/// 10 minutes at `kbps` (video and sound), plus spare room.
 fn needed_bytes(kbps: u32) -> u64 {
-    (u64::from(kbps) + 320) * 1000 / 8 * 45 * 60 + SPARE_BYTES
+    (u64::from(kbps) + 320) * 1000 / 8 * 10 * 60 + SPARE_BYTES
 }
 
 /// Says (once in a while) why the match isn't recorded.
@@ -211,11 +238,31 @@ fn name_of(p: &Path) -> Option<String> {
     p.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
-/// "Session 1796199809102.mkv": the first piece of a recording, named when it started.
+/// "Session 1796199809102.mkv": the first piece of a recording, named when it
+/// started. Its first frame can come up to a couple of seconds later (it
+/// starts at the encoder's next keyframe): since 1.1.8 the recorder measures
+/// that and writes the real start beside it ("Session 1796199809102.mkv.start").
 fn recording_start(p: &Path) -> Option<u64> {
     let stem = p.file_stem()?.to_string_lossy().into_owned();
     let n: u64 = stem.strip_prefix("Session ")?.parse().ok()?;
-    (n > 1_000_000_000_000).then_some(n)
+    if n <= 1_000_000_000_000 {
+        return None;
+    }
+    let real = fs::read_to_string(start_file(p)).ok().and_then(|t| t.trim().parse::<u64>().ok());
+    Some(real.filter(|&r| r >= n && r < n + 10_000).unwrap_or(n))
+}
+
+/// Where the recorder writes a recording's real start (see `recording_start`).
+fn start_file(piece: &Path) -> PathBuf {
+    let mut s = piece.as_os_str().to_owned();
+    s.push(".start");
+    PathBuf::from(s)
+}
+
+/// Deletes a piece (and its start note, if any).
+fn remove_piece(p: &Path) -> bool {
+    let _ = fs::remove_file(start_file(p));
+    fs::remove_file(p).is_ok()
 }
 
 /// `pieces` without the disk: (path, made, last written) oldest first, and
@@ -349,20 +396,29 @@ fn cut_list(pieces: &[Piece], from: u64, to: u64, start_of: &mut dyn FnMut(&Path
 }
 
 /// After a match: clips your multikills, names your hotkey clips from it,
-/// and deletes the pieces it no longer needs. Returns the new clips.
-pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root: &Path, ffmpeg: &Path) -> Vec<ClipInfo> {
+/// and deletes the pieces it no longer needs. Returns the new clips, and
+/// what happened in a line to show on the match ("No auto-clips: ...").
+pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root: &Path, ffmpeg: &Path) -> (Vec<ClipInfo>, String) {
+    let (made, note) = clip_match(m, settings, work, clip_root, ffmpeg);
+    crate::trail(&format!("auto-clip: {} on {} ({}): {note}", m.mode, m.map, m.id));
+    (made, note)
+}
+
+fn clip_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root: &Path, ffmpeg: &Path) -> (Vec<ClipInfo>, String) {
     // Deathmatch, Team Deathmatch and Skirmish are never clipped.
     if crate::matches::is_skipped(m) {
-        return Vec::new();
+        return (Vec::new(), format!("No auto-clips: {} isn't clipped", m.mode));
     }
     let Some(me) = find_me(m, &settings.riot_id) else {
         drop_pieces(m, work, ffmpeg);
-        return Vec::new();
+        return (Vec::new(), format!("No auto-clips: {} isn't in this match (check your Riot ID in Settings)", settings.riot_id.trim()));
     };
     let (me_id, agent) = (me.puuid.clone(), me.agent.clone());
     let existing = clips::list(clip_root);
     // Saved with the match (the same start the editor's kill marks use).
-    let Some(zero) = m.clock_zero_ms.or_else(|| guess_zero(m)) else { return Vec::new() };
+    let Some(zero) = m.clock_zero_ms.or_else(|| guess_zero(m)) else {
+        return (Vec::new(), "No auto-clips: the match data has no start time".into());
+    };
     crate::trail(&format!(
         "auto-clip: match clock starts {:.2} s after the match data's start ({})",
         zero.saturating_sub(started_ms(m).unwrap_or(zero)) as f64 / 1000.0,
@@ -375,34 +431,86 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
     name_hotkey_clips(m, zero, &me_id, &agent, clip_root, &existing);
 
     let mut made = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    let mut already = 0;
     let dir = session_dir(work);
     let mut length_of = |p: &Path| ffmpeg::media_duration(ffmpeg, p);
     let wanted = if settings.auto_clip { moments(m, &me_id, settings, zero) } else { Vec::new() };
-    let all = wait_for_pieces(&dir, wanted.iter().map(|x| x.end_ms).max(), &mut length_of);
-    if !all.is_empty() {
-        for moment in wanted {
-            let done = existing.iter().any(|c| c.match_id.as_deref() == Some(m.id.as_str()) && c.round == Some(moment.round) && c.kills.is_some());
-            if done {
-                continue;
+    let all = if wanted.is_empty() { pieces(&dir, &mut length_of) } else { wait_for_pieces(&dir, wanted.iter().map(|x| x.end_ms).max(), &mut length_of) };
+    let end = zero + m.length_ms;
+    for moment in &wanted {
+        let done = existing.iter().any(|c| c.match_id.as_deref() == Some(m.id.as_str()) && c.round == Some(moment.round) && c.kills.is_some());
+        if done {
+            already += 1;
+            continue;
+        }
+        match clip_moment(m, moment, &me_id, &agent, &all, settings, clip_root, ffmpeg) {
+            Ok(clip) => {
+                crate::trail(&format!("auto-clip: Round {} {} on {}", moment.round, moment.label(), m.map));
+                made.push(clip);
             }
-            match clip_moment(m, &moment, &me_id, &agent, &all, settings, clip_root, ffmpeg) {
-                Ok(clip) => {
-                    crate::trail(&format!("auto-clip: Round {} {} on {}", moment.round, moment.label(), m.map));
-                    made.push(clip);
-                }
-                Err(e) => crate::trail(&format!("auto-clip: Round {} {}: {e}", moment.round, moment.label())),
+            Err(e) => {
+                crate::trail(&format!("auto-clip: Round {} {}: {e}", moment.round, moment.label()));
+                failed.push(e);
             }
         }
     }
     // Done with this match: its pieces (and older ones) go.
-    let end = zero + m.length_ms;
     for p in all.iter().filter(|p| p.end_ms > p.start_ms && p.end_ms <= end) {
-        let _ = fs::remove_file(&p.path);
+        remove_piece(&p.path);
     }
     if !made.is_empty() && settings.prune_oldest {
         clips::prune(clip_root, settings.storage_limit_gb);
     }
-    made
+    let note = if !settings.auto_clip {
+        "Auto-clip is off in Settings".to_string()
+    } else if wanted.is_empty() {
+        nothing_to_clip(m, &me_id, settings)
+    } else if failed.is_empty() {
+        let n = made.len() + already;
+        format!("{n} auto-clip{} saved", if n == 1 { "" } else { "s" })
+    } else {
+        let missing = failed.iter().filter(|e| e.starts_with(NOT_RECORDED)).count();
+        let why = if missing == 0 {
+            format!("couldn't cut {} ({})", if failed.len() == 1 { "a clip".to_string() } else { format!("{} clips", failed.len()) }, failed[0])
+        } else if all.is_empty() {
+            match gap_between(zero, end) {
+                Some(Gap::LowSpace) => "not enough free disk space to record this match".into(),
+                None => "CrossPOV didn't record this match (was VALORANT open with CrossPOV running?)".into(),
+            }
+        } else {
+            let first = wanted.iter().find(|x| !made.iter().any(|c| c.round == Some(x.round))).map_or(0, |x| x.round);
+            match gap_between(zero, end) {
+                Some(Gap::LowSpace) => format!("Round {first} wasn't recorded (not enough free disk space)"),
+                None => format!("Round {first} wasn't recorded"),
+            }
+        };
+        if made.is_empty() && already == 0 { format!("No auto-clips: {why}") } else { format!("{} saved; {why}", made.len() + already) }
+    };
+    (made, note)
+}
+
+/// Why a match had nothing to clip, by the settings: "No auto-clips: your
+/// best round was 2 kills (auto-clip is set to 4K, ACE)".
+fn nothing_to_clip(m: &MatchSummary, me: &str, settings: &Settings) -> String {
+    let mut per_round: BTreeMap<u32, u32> = BTreeMap::new();
+    for k in m.kills.iter().filter(|k| k.killer == me && k.victim != me) {
+        *per_round.entry(k.round).or_default() += 1;
+    }
+    let best = per_round.values().copied().max().unwrap_or(0);
+    let mut kinds: Vec<u32> = settings.auto_clip_kills.clone();
+    kinds.sort_unstable();
+    let mut set: Vec<String> = kinds.iter().map(|&k| kills_label(k)).collect();
+    if settings.auto_clip_clutches {
+        set.push("clutches".into());
+    }
+    let set = if set.is_empty() { "nothing".to_string() } else { set.join(", ") };
+    let best = match best {
+        0 => "no kills".to_string(),
+        1 => "1 kill in your best round".to_string(),
+        n => format!("{} in your best round", kills_label(n)),
+    };
+    format!("No auto-clips: {best} (auto-clip is set to {set})")
 }
 
 /// Deletes the recording of a match nothing will be clipped from (a
@@ -413,7 +521,7 @@ pub fn drop_pieces(m: &MatchSummary, work: &Path, ffmpeg: &Path) {
     let end = zero + m.length_ms;
     let mut length_of = |p: &Path| ffmpeg::media_duration(ffmpeg, p);
     for p in pieces(&session_dir(work), &mut length_of).iter().filter(|p| p.end_ms > p.start_ms && p.end_ms <= end) {
-        let _ = fs::remove_file(&p.path);
+        remove_piece(&p.path);
     }
 }
 
@@ -496,9 +604,12 @@ fn wait_for_pieces(dir: &Path, until: Option<u64>, length_of: &mut dyn FnMut(&Pa
     }
 }
 
+/// How `clip_moment`'s error starts when the pieces don't cover the moment.
+const NOT_RECORDED: &str = "not recorded";
+
 fn clip_moment(m: &MatchSummary, moment: &Moment, me: &str, agent: &str, pieces: &[Piece], settings: &Settings, clip_root: &Path, ffmpeg: &Path) -> Result<ClipInfo, String> {
     let mut zero = |p: &Path| start_of(ffmpeg, p);
-    let list = cut_list(pieces, moment.start_ms, moment.end_ms, &mut zero).ok_or("not recorded (CrossPOV wasn't recording then)")?;
+    let list = cut_list(pieces, moment.start_ms, moment.end_ms, &mut zero).ok_or(format!("{NOT_RECORDED} (CrossPOV wasn't recording then)"))?;
     // The times used, to check the clip lines up: the match's start, where
     // the clip starts on this PC's clock, and the cut list.
     let clock = |ms: u64| {
@@ -592,15 +703,21 @@ fn name_hotkey_clips(m: &MatchSummary, zero: u64, me: &str, agent: &str, clip_ro
     }
 }
 
-/// Deletes pieces nothing will need (over 3 hours old). Returns the bytes freed.
+/// Deletes pieces nothing will need (see `KEEP_PIECES`). Returns the bytes freed.
 pub fn prune(work: &Path) -> u64 {
     let now = ms(SystemTime::now());
     let mut freed = 0;
     let files = fs::read_dir(session_dir(work)).map(|it| it.flatten().collect::<Vec<_>>()).unwrap_or_default();
     for e in files.iter().filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("mkv"))) {
         let Ok(meta) = e.metadata() else { continue };
-        if now.saturating_sub(meta.modified().map(ms).unwrap_or(now)) > KEEP_PIECES.as_millis() as u64 && fs::remove_file(e.path()).is_ok() {
+        if now.saturating_sub(meta.modified().map(ms).unwrap_or(now)) > KEEP_PIECES.as_millis() as u64 && remove_piece(&e.path()) {
             freed += meta.len();
+        }
+    }
+    // Start notes whose piece is gone.
+    for e in files.iter().filter(|e| e.path().extension().is_some_and(|x| x == "start")) {
+        if !e.path().with_extension("").is_file() {
+            let _ = fs::remove_file(e.path());
         }
     }
     freed
@@ -641,10 +758,30 @@ mod tests {
     }
 
     #[test]
+    fn says_why_a_match_had_nothing_to_clip() {
+        let settings = Settings { auto_clip_kills: vec![5, 4], auto_clip_clutches: false, ..Settings::default() };
+        assert_eq!(nothing_to_clip(&game(), "me", &settings), "No auto-clips: 3K in your best round (auto-clip is set to 4K, ACE)");
+        assert_eq!(nothing_to_clip(&game(), "nobody", &settings), "No auto-clips: no kills (auto-clip is set to 4K, ACE)");
+    }
+
+    #[test]
+    fn a_recording_starts_where_the_recorder_measured_it() {
+        let dir = std::env::temp_dir().join(format!("crosspov-start-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let piece = dir.join("Session 1796199809102.mkv");
+        assert_eq!(recording_start(&piece), Some(1_796_199_809_102), "named start without a note");
+        fs::write(start_file(&piece), "1796199810402").unwrap();
+        assert_eq!(recording_start(&piece), Some(1_796_199_810_402), "1.3 s later, at its first keyframe");
+        fs::write(start_file(&piece), "1796199909102").unwrap();
+        assert_eq!(recording_start(&piece), Some(1_796_199_809_102), "a note far off is ignored");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn room_needed_follows_the_bitrate() {
         let gb = |b: u64| b as f64 / 1e9;
-        assert!((gb(needed_bytes(25_000)) - 10.5).abs() < 0.2, "25 Mbps: {}", gb(needed_bytes(25_000)));
-        assert!((gb(needed_bytes(50_000)) - 19.0).abs() < 0.2, "50 Mbps: {}", gb(needed_bytes(50_000)));
+        assert!((gb(needed_bytes(25_000)) - 3.9).abs() < 0.1, "25 Mbps: {}", gb(needed_bytes(25_000)));
+        assert!((gb(needed_bytes(50_000)) - 5.8).abs() < 0.1, "50 Mbps: {}", gb(needed_bytes(50_000)));
     }
 
     #[test]
