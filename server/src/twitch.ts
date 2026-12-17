@@ -35,6 +35,8 @@ export interface StreamerResult {
   vod: StreamerVod | null;
   /** Game category if they're live right now. */
   liveGame: string | null;
+  /** Found only by one word of their Riot name: the server checks their VOD shows this match. */
+  byWord?: boolean;
 }
 
 export class TwitchError extends Error {}
@@ -58,6 +60,23 @@ export function loginCandidates(riotName: string): string[] {
     if (/^[a-z0-9_]{4,25}$/.test(c) && !out.includes(c)) out.push(c);
   }
   return out;
+}
+
+/**
+ * Weaker guesses: the single words of a multi-word Riot name ("SEN TenZ" ->
+ * ["tenz"]), for streamers whose Riot name adds a team tag or a word to their
+ * channel name. Words shorter than 5 letters are too common to try.
+ */
+export function wordCandidates(riotName: string): string[] {
+  const words = riotName
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .split(/[\s.-]+/)
+    .map((w) => w.replace(/[^a-z0-9_]/g, ""));
+  if (words.filter(Boolean).length < 2) return [];
+  const full = loginCandidates(riotName);
+  return [...new Set(words)].filter((w) => /^[a-z0-9_]{5,25}$/.test(w) && !/^(ttv|twitch)$/.test(w) && !full.includes(w));
 }
 
 /** A player's account is a streamer's main when its Riot name is (a form of) the channel name. */
@@ -271,19 +290,38 @@ export async function findStreamers(
     if (p.puuid === excludePuuid) continue;
     for (const login of loginCandidates(p.name)) if (!byLogin.has(login)) byLogin.set(login, p);
   }
+  // Single words last: whole names (everyone's) come first in the 100-login call.
+  const wordLogins = new Set<string>();
+  for (const p of match.players) {
+    if (p.puuid === excludePuuid) continue;
+    for (const login of wordCandidates(p.name)) {
+      if (!byLogin.has(login)) {
+        byLogin.set(login, p);
+        wordLogins.add(login);
+      }
+    }
+  }
   if (byLogin.size === 0) return [];
   const users = await helix<HUser>(env, "users", [...byLogin.keys()].slice(0, 100).map((l) => ["login", l]));
 
   // One channel per player: the first candidate (best guess) that exists.
+  // A player whose whole name is a channel may also have a word that is one:
+  // that's tried too if the first wasn't streaming this match.
   const chosen = new Map<string, HUser>();
+  const fallback = new Map<string, HUser>();
   for (const [login, player] of byLogin) {
     const user = users.find((u) => u.login.toLowerCase() === login);
-    if (user && !chosen.has(player.puuid)) chosen.set(player.puuid, user);
+    if (!user) continue;
+    if (!chosen.has(player.puuid)) chosen.set(player.puuid, user);
+    else if (wordLogins.has(login) && !fallback.has(player.puuid)) fallback.set(player.puuid, user);
   }
   if (chosen.size === 0) return [];
 
   const trustedNow = new Set([...chosen].filter(([puuid, u]) => trusted?.has(puuid) && savedLogin.get(puuid) === u.login.toLowerCase()).map(([puuid]) => puuid));
-  return checkChannels(env, match, chosen, matchStart, trustedNow, wrongGame);
+  const found = await checkChannels(env, match, chosen, matchStart, trustedNow, wrongGame);
+  const second = new Map([...fallback].filter(([puuid]) => !found.some((r) => r.puuid === puuid)));
+  if (second.size) found.push(...(await checkChannels(env, match, second, matchStart, new Set(), wrongGame)));
+  return found.map((r) => (wordLogins.has(r.channel.login.toLowerCase()) && !trustedNow.has(r.puuid) ? { ...r, byWord: true } : r));
 }
 
 /** Keeps the chosen channels whose broadcast covered the match start, streaming VALORANT. */

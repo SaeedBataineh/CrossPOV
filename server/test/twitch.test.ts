@@ -6,6 +6,7 @@ import {
   gameVerdict,
   isMainAccount,
   loginCandidates,
+  wordCandidates,
   parseTwitchDuration,
   resetTwitchToken,
   twitchAvatar,
@@ -69,6 +70,15 @@ test("turns Riot names into likely Twitch logins", () => {
   assert.deepEqual(loginCandidates("Sir Doohickey"), ["sirdoohickey"]);
   assert.deepEqual(loginCandidates("Brütüs"), ["brutus"]);
   assert.deepEqual(loginCandidates("ab"), [], "too short for a Twitch login");
+});
+
+test("single words of a multi-word name are weaker guesses", () => {
+  assert.deepEqual(wordCandidates("SEN TenZx"), ["tenzx"]);
+  assert.deepEqual(wordCandidates("100T Asuna_"), ["asuna_"]);
+  assert.deepEqual(wordCandidates("TTV Salt_Boran"), [], "already a whole-name guess");
+  assert.deepEqual(wordCandidates("Sir Doohickey"), ["doohickey"]);
+  assert.deepEqual(wordCandidates("Shroud"), [], "one word: the whole name covers it");
+  assert.deepEqual(wordCandidates("the big boss"), [], "short words are too common");
 });
 
 test("parses Twitch durations", () => {
