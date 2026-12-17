@@ -66,6 +66,10 @@ pub struct ClipMeta {
     /// stay even when that match is no longer in the app's history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marks: Option<Vec<f64>>,
+    /// The marks were checked against the kill feed in the video (see
+    /// marksync.rs): true once looked at, moved or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks_synced: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
