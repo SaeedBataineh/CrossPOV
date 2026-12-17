@@ -13,6 +13,7 @@ import { same } from "./lib/riotId";
 import { DEFAULT_SETTINGS, REGIONS, type Settings } from "./lib/settings";
 import { useMatches } from "./lib/useMatches";
 import { useRecorder } from "./lib/useRecorder";
+import { h265Plays } from "./lib/media";
 import Home from "./pages/Home";
 
 // Home ships in the first chunk; the other screens load when opened.
@@ -56,8 +57,15 @@ export default function App() {
   const status = recorder.status;
   const mainRef = useRef<HTMLElement>(null);
 
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
-    loadSettings().then(setSettings, (err) => setLoadError(String(err)));
+    loadSettings().then(
+      (s) => {
+        setSettings(s);
+        setLoaded(true);
+      },
+      (err) => setLoadError(String(err)),
+    );
   }, []);
 
   // A new page or clip starts at the top.
@@ -76,6 +84,19 @@ export default function App() {
     },
     [reload],
   );
+
+  // H.265 is the default wherever this PC records it (the graphics card) and
+  // CrossPOV's player plays it: a PC still on H.264 that nobody picked moves
+  // to H.265 once. Whether H.265 plays is only known here, in the window.
+  const hevcRecords = status?.hevc;
+  useEffect(() => {
+    if (!isDesktop || !loaded) return;
+    const move = !settings.codecChosen && settings.codec === "h264" && h265Plays && hevcRecords === true;
+    if (settings.h265Plays === h265Plays && !move) return;
+    const next: Settings = { ...settings, h265Plays, ...(move ? { codec: "h265" as const, codecChosen: true } : {}) };
+    saveSettings(next).then(onSaved, (err) => recorder.notify(`Could not save: ${String(err)}`, "bad"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, settings, hevcRecords]);
 
   const closeViewer = useCallback(() => setViewing(null), []);
   const search = !viewing && page === "home" ? "Search maps, agents, players, streamers" : !viewing && page === "clips" ? "Search clips" : undefined;
@@ -154,7 +175,7 @@ export default function App() {
                 {page === "home" && <Home settings={settings} matchesState={matchesState} recorder={recorder} query={query} onNavigate={setPage} onOpen={setViewing} />}
                 {page === "clips" && <Clips settings={settings} recorder={recorder} matches={matchesState.matches} query={query} onOpen={setViewing} />}
                 {page === "streamers" && <Streamers settings={settings} recorder={recorder} matchesState={matchesState} onNavigate={setPage} onOpen={setViewing} />}
-                {page === "settings" && <SettingsPage settings={settings} onSaved={onSaved} />}
+                {page === "settings" && <SettingsPage settings={settings} onSaved={onSaved} hevcRecords={hevcRecords} />}
               </>
             )}
             </div>

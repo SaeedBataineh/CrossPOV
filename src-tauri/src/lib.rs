@@ -151,15 +151,18 @@ fn auto_clip_after(app: &AppHandle, m: matches::MatchSummary) {
         }
         // Your hotkey clips may have new names now.
         let _ = app.emit("clips-changed", ());
-        if !made.is_empty() {
-            // Auto-clips are cut straight from the recording at its bitrate:
-            // a smaller H.265 copy looks the same. Re-encoding uses the
-            // graphics card: wait until no game is open.
+        // Auto-clips are cut straight from the recording at its bitrate:
+        // recorded in H.264, a smaller H.265 copy looks the same. Only where
+        // CrossPOV's player plays H.265 and the card makes it, and not when
+        // you picked H.264 yourself. (H.265 recordings are skipped: already small.)
+        let enc = ffmpeg::resolve_encoder(settings.encoder, detected);
+        let wanted = settings.h265_plays && !(settings.codec_chosen && settings.codec == settings::Codec::H264);
+        if !made.is_empty() && wanted && state.recorder.hevc_ok(enc) {
+            // Re-encoding uses the graphics card: wait until no game is open.
             while state.recorder.in_game() {
                 std::thread::sleep(std::time::Duration::from_secs(30));
             }
-            let enc = ffmpeg::resolve_encoder(settings.encoder, detected);
-            let kbps = ffmpeg::bitrate_kbps(&settings);
+            let kbps = ffmpeg::bitrate_kbps_as(&settings, false);
             let mut saved = 0;
             for clip in &made {
                 match autoclip::shrink_in_place(&ffmpeg, std::path::Path::new(&clip.path), enc, kbps) {

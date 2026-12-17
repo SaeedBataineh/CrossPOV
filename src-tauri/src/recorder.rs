@@ -49,11 +49,13 @@ pub struct RecorderStatus {
     pub hotkey_error: Option<String>,
     /// The game being recorded (or about to be).
     pub game: Option<Game>,
+    /// Whether the encoder in use can record H.265 (None until checked).
+    pub hevc: Option<bool>,
 }
 
 impl RecorderStatus {
     fn new(state: RecState) -> Self {
-        Self { state, encoder: None, message: None, audio_warning: None, hotkey_error: None, game: None }
+        Self { state, encoder: None, message: None, audio_warning: None, hotkey_error: None, game: None, hevc: None }
     }
 }
 
@@ -69,6 +71,8 @@ struct Inner {
     obs_failed: Option<Instant>,
     /// Set before an update installs: stop recording and don't start again.
     halted: bool,
+    /// Said that H.265 is set but this encoder records H.264 instead.
+    told_no_hevc: bool,
 }
 
 pub type StatusListener = Box<dyn Fn(&RecorderStatus) + Send + Sync>;
@@ -81,6 +85,9 @@ pub struct Recorder {
     /// The status last sent to the app's window: only changes are sent.
     sent: Arc<Mutex<Option<RecorderStatus>>>,
     ffmpeg: Arc<Mutex<Option<(PathBuf, VideoEncoder)>>>,
+    /// Whether each encoder can record H.265 here (tested once each; false
+    /// once H.265 failed to record).
+    hevc: Arc<Mutex<Vec<(VideoEncoder, bool)>>>,
     /// MP4 clips saved while a game was open, still with their index at the
     /// end: rewritten (index first) once no game is open, so the full-file
     /// copy never competes with the game for the disk.
@@ -200,13 +207,40 @@ impl Recorder {
                 obs: None,
                 obs_failed: None,
                 halted: false,
+                told_no_hevc: false,
             })),
             work_dir,
             listener: Arc::new(listener),
             sent: Arc::new(Mutex::new(None)),
             ffmpeg: Arc::new(Mutex::new(None)),
+            hevc: Arc::new(Mutex::new(Vec::new())),
             pending_faststart: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Whether `enc` can record H.265 on this PC: a test encode the first
+    /// time (FFmpeg must be ready), remembered after.
+    pub fn hevc_ok(&self, enc: VideoEncoder) -> bool {
+        if enc == VideoEncoder::Cpu {
+            return false;
+        }
+        let mut known = self.hevc.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&(_, ok)) = known.iter().find(|(e, _)| *e == enc) {
+            return ok;
+        }
+        let Some((path, _)) = self.ffmpeg_tools() else { return false };
+        let ok = ffmpeg::hevc_works(&path, enc);
+        crate::trail(&format!("recording: {} {} record H.265", enc.label(), if ok { "can" } else { "can't" }));
+        known.push((enc, ok));
+        ok
+    }
+
+    /// H.265 failed to record with `enc`: H.264 from now on (this run).
+    fn hevc_failed(&self, enc: VideoEncoder, why: &str) {
+        crate::trail(&format!("recording: H.265 didn't work with {} ({why}); recording H.264 instead", enc.label()));
+        let mut known = self.hevc.lock().unwrap_or_else(|e| e.into_inner());
+        known.retain(|(e, _)| *e != enc);
+        known.push((enc, false));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -292,6 +326,8 @@ impl Recorder {
         };
         let detected = ffmpeg::detect_encoder(&path);
         *self.ffmpeg.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, detected));
+        // Tested now, so the window knows early whether H.265 is possible.
+        self.hevc_ok(detected);
         self.set_status(|s| {
             s.state = RecState::Waiting;
             s.message = None;
@@ -357,14 +393,24 @@ impl Recorder {
         }
 
         let encoder = ffmpeg::resolve_encoder(settings.encoder, detected);
+        // H.265 where the card records it; H.264 otherwise, whatever the setting.
+        let hevc_ok = self.hevc_ok(encoder);
+        let hevc = settings.codec == crate::settings::Codec::H265 && hevc_ok;
+        inner.status.hevc = Some(hevc_ok);
+        let no_hevc = settings.codec == crate::settings::Codec::H265 && !hevc_ok;
+        if no_hevc && !inner.told_no_hevc {
+            crate::trail(&format!("recording: H.265 is set but {} can't record it; recording H.264", encoder.label()));
+        }
+        inner.told_no_hevc = no_hevc;
+        let kbps = ffmpeg::bitrate_kbps_as(&settings, hevc);
         let (session_on, light) = inner.obs.as_ref().map_or((false, false), |o| {
             let o = o.lock().unwrap_or_else(|e| e.into_inner());
             (o.profile.session_dir.is_some(), o.light)
         });
         let profile = crate::obs::Profile {
             encoder,
-            hevc: settings.codec == crate::settings::Codec::H265,
-            kbps: ffmpeg::bitrate_kbps(&settings),
+            hevc,
+            kbps,
             buffer_seconds: settings.buffer_seconds,
             format: container_ext(settings.format),
             separate_tracks: settings.microphone && settings.separate_tracks,
@@ -389,6 +435,9 @@ impl Recorder {
                 let title = game.as_ref().map(|g| crate::obs::window_names(g.hwnd).0).unwrap_or_default();
                 if let Err(e) = o.set_profile(profile.clone(), &title) {
                     crate::trail(&format!("recording: the recorder couldn't change settings ({e}); restarting it"));
+                    if hevc {
+                        self.hevc_failed(encoder, &e);
+                    }
                     drop(o);
                     inner.obs = None;
                 }
@@ -472,7 +521,7 @@ impl Recorder {
                     c.out_size.0,
                     c.out_size.1,
                     c.fps,
-                    ffmpeg::bitrate_kbps(&settings) / 1000
+                    kbps / 1000
                 )),
                 None => crate::trail("recording: stopped (game closed)"),
             }
@@ -482,8 +531,14 @@ impl Recorder {
             inner = self.lock();
             if let Err(e) = applied {
                 crate::trail(&format!("recording: the recorder couldn't record ({e}); restarting it"));
-                inner.obs = None;
-                inner.obs_failed = Some(Instant::now());
+                if hevc {
+                    // Recording H.264 instead: try again now, not in 30 s.
+                    self.hevc_failed(encoder, &e);
+                    inner.obs = None;
+                } else {
+                    inner.obs = None;
+                    inner.obs_failed = Some(Instant::now());
+                }
             }
         }
         let recording = inner.obs.is_some() && desired.is_some();

@@ -106,6 +106,8 @@ export interface RecorderStatus {
   hotkeyError: string | null;
   /** The game being recorded, and how it was found. */
   game?: { exe: string; name: string; found: "known" | "yours" | "fullscreen" | "browser" } | null;
+  /** Whether the encoder in use can record H.265 (null until checked). */
+  hevc?: boolean | null;
 }
 
 export interface ClipInfo {

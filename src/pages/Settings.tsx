@@ -8,6 +8,7 @@ import { diagnostics, isDesktop, knownGames, pickFolder, pickGameExe } from "../
 import { CLUTCH_SIZES, estimateClipMb, REGIONS, targetMbps, type Quality, type Resolution, type Settings as S } from "../lib/settings";
 import { same, validRiotId } from "../lib/riotId";
 import { useDraft } from "../lib/useDraft";
+import { h265Plays } from "../lib/media";
 
 const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta"]);
 
@@ -132,17 +133,7 @@ function BitratePicker({ value, auto, onChange }: { value: number; auto: number;
   );
 }
 
-/** Whether CrossPOV's own player can play H.265 on this PC (needs the
- * graphics card's decoder, and on some PCs Windows' HEVC extension). */
-const h265Plays = (() => {
-  try {
-    return document.createElement("video").canPlayType('video/mp4; codecs="hvc1.1.6.L153.B0"') !== "";
-  } catch {
-    return false;
-  }
-})();
-
-export default function SettingsPage({ settings, onSaved }: { settings: S; onSaved: (s: S) => void }) {
+export default function SettingsPage({ settings, onSaved, hevcRecords }: { settings: S; onSaved: (s: S) => void; hevcRecords?: boolean | null }) {
   const [tab, setTab] = useState<Section>("recording");
   return (
     <section className="settings-layout" aria-label="Settings">
@@ -161,7 +152,7 @@ export default function SettingsPage({ settings, onSaved }: { settings: S; onSav
             <div className="settings-audio"><Audio settings={settings} onSaved={onSaved} /></div>
           </Suspense>
         ) : (
-          <GeneralSettings settings={settings} onSaved={onSaved} section={tab} />
+          <GeneralSettings settings={settings} onSaved={onSaved} section={tab} hevcRecords={hevcRecords} />
         )}
       </div>
     </section>
@@ -209,7 +200,7 @@ function RiotIdField({ value, onCommit }: { value: string; onCommit: (id: string
   );
 }
 
-function GeneralSettings({ settings, onSaved, section }: { settings: S; onSaved: (s: S) => void; section: Section }) {
+function GeneralSettings({ settings, onSaved, section, hevcRecords }: { settings: S; onSaved: (s: S) => void; section: Section; hevcRecords?: boolean | null }) {
   const d = useDraft(settings, onSaved);
   const { draft, set } = d;
   const [listening, setListening] = useState(false);
@@ -294,16 +285,23 @@ function GeneralSettings({ settings, onSaved, section }: { settings: S; onSaved:
           <Row
             label="Video format"
             help={
-              h265Plays
-                ? "H.265 is sharper at the same size · Copy for Discord still makes H.264"
-                : "H.265 isn't available: this PC can't play it back"
+              !h265Plays
+                ? "H.265 isn't available: this PC can't play it back"
+                : hevcRecords === false
+                  ? draft.encoder === "cpu"
+                    ? "H.265 isn't available with the CPU encoder"
+                    : "H.265 isn't available: this graphics card can't record it"
+                  : "H.265 is sharper at the same size · Copy for Discord still makes H.264"
             }
           >
             <Seg
               label="Video format"
               value={draft.codec}
-              onChange={(v) => set("codec", v)}
-              options={[{ value: "h264", label: "H.264" }, ...(h265Plays || draft.codec === "h265" ? [{ value: "h265" as const, label: "H.265" }] : [])]}
+              onChange={(v) => {
+                set("codec", v);
+                set("codecChosen", true);
+              }}
+              options={[{ value: "h264", label: "H.264" }, ...((h265Plays && hevcRecords !== false) || draft.codec === "h265" ? [{ value: "h265" as const, label: "H.265" }] : [])]}
             />
           </Row>
           <Row label="File type" help="MKV survives crashes">

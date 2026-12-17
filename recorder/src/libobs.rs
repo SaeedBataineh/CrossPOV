@@ -163,7 +163,9 @@ api! {
     obs_data_set_string: fn(Ptr, *const c_char, *const c_char);
     obs_data_set_int: fn(Ptr, *const c_char, i64);
     obs_data_set_bool: fn(Ptr, *const c_char, bool);
+    obs_data_get_int: fn(Ptr, *const c_char) -> i64;
 
+    obs_encoder_defaults: fn(*const c_char) -> Ptr;
     obs_video_encoder_create: fn(*const c_char, *const c_char, Ptr, Ptr) -> Ptr;
     obs_audio_encoder_create: fn(*const c_char, *const c_char, Ptr, usize, Ptr) -> Ptr;
     obs_encoder_set_video: fn(Ptr, Ptr);
