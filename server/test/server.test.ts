@@ -747,3 +747,19 @@ test("a streamer who saves no VODs is clipped from the VPS recording", async () 
     globalThis.fetch = realFetch;
   }
 });
+
+test("a live score is checked and passed on without ids", async () => {
+  const { parseLive } = await import("../src/scanner.ts");
+  const now = 1_797_500_000_000;
+  assert.deepEqual(parseLive(String(now - 600_000), "61000a,152000e", now), {
+    startedAt: now - 600_000,
+    decided: [{ atMs: 61000, won: "ally" }, { atMs: 152000, won: "enemy" }],
+  });
+  assert.equal(parseLive(String(now - 600_000), "61000x", now), null);
+  assert.equal(parseLive(String(now - 4 * 3600_000), "", now), null, "too old");
+  assert.equal(parseLive("abc", "", now), null);
+  const res = await handleApi(new Request(`https://crosspov.test/api/live?start=${Date.now() - 600_000}&d=61000a`), {} as never);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { status: "off" }, "no scanner configured");
+  assert.equal((await handleApi(new Request("https://crosspov.test/api/live?start=x"), {} as never)).status, 400);
+});

@@ -34,7 +34,7 @@ jobs:
       - name: Test the scanner code
         run: |
           pip install -q numpy pillow requests cryptography
-          cd tools/scanner && python -m unittest -v test_matcher test_verify test_api test_scanner test_agents test_recorder
+          cd tools/scanner && python -m unittest -v test_matcher test_verify test_api test_scanner test_agents test_recorder test_live
 
       - name: Check secrets
         env:

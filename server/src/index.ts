@@ -12,7 +12,7 @@
 // upstream once, which keeps us inside the free rate limit.
 
 import { fromHenrikV4, isSkippedMatch, isSkippedMode, type HMatch, type MatchSummary } from "./match.ts";
-import { playerForStream, recordedVod, scannerRecFile, scannerWatch, scannerForgetLinks, scannerHealth, scannerLinks, scannerSaveLinks, scannerStreams, scannerVerify, type ScannerEnv, type ScannerStream, type VerifyResult } from "./scanner.ts";
+import { parseLive, playerForStream, recordedVod, scannerLive, scannerRecFile, scannerWatch, scannerForgetLinks, scannerHealth, scannerLinks, scannerSaveLinks, scannerStreams, scannerVerify, type ScannerEnv, type ScannerStream, type VerifyResult } from "./scanner.ts";
 import { clientVersion, LATEST_JSON, outdated, parseLatest, type Latest } from "./appVersion.ts";
 import { channelInfo, checkChannel, findStreamers, isMainAccount, twitchAvatar, TwitchError, type StreamerResult, type TwitchEnv, type WrongGame } from "./twitch.ts";
 
@@ -544,6 +544,12 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
       const latest = await latestRelease(env, ctx);
       if (!latest) return json({ error: "Release info isn't available right now." }, 503);
       return json({ version: latest.version, releasedAt: new Date(latest.publishedMs).toISOString() }, 200, 300);
+    }
+    if (url.pathname === "/api/live") {
+      // The score of a match being played now: streams showing it get recorded.
+      const live = parseLive(url.searchParams.get("start"), url.searchParams.get("d"));
+      if (!live) return json({ error: "Bad live score." }, 400);
+      return json({ status: await scannerLive(env, live) });
     }
     if (url.pathname === "/api/latest-match") return await latestMatch(url, env, ctx);
     if (url.pathname === "/api/recent-matches") return await recentMatches(url, env, ctx);

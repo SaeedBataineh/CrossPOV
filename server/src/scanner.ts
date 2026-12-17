@@ -60,6 +60,34 @@ export async function scannerWatch(env: ScannerEnv, channels: { login: string; u
   }
 }
 
+/**
+ * A live match's score so far, from the app: `start` (ms) and `d`, when each
+ * round was decided (ms into the match) and by whom, as "61000a,152000e,...".
+ * Null when it doesn't parse. No ids: the scanner only compares scores.
+ */
+export function parseLive(start: string | null, d: string | null, now = Date.now()): { startedAt: number; decided: { atMs: number; won: "ally" | "enemy" }[] } | null {
+  const startedAt = Number(start);
+  if (!Number.isSafeInteger(startedAt) || startedAt > now + 60_000 || startedAt < now - 3 * 3600_000) return null;
+  const decided: { atMs: number; won: "ally" | "enemy" }[] = [];
+  for (const part of (d ?? "").split(",").filter(Boolean).slice(0, 40)) {
+    const m = /^(\d{1,8})([ae])$/.exec(part);
+    if (!m) return null;
+    decided.push({ atMs: Number(m[1]), won: m[2] === "a" ? "ally" : "enemy" });
+  }
+  return { startedAt, decided };
+}
+
+/** Passes a live score on to the scanner, which records streams showing it. Best effort. */
+export async function scannerLive(env: ScannerEnv, live: NonNullable<ReturnType<typeof parseLive>>): Promise<string> {
+  if (!env.SCANNER_URL || !env.SCANNER_KEY) return "off";
+  try {
+    const res = (await call(env, "POST", "/live", JSON.stringify(live), 4000)) as { status?: string };
+    return res.status ?? "unknown";
+  } catch {
+    return "unreachable";
+  }
+}
+
 /** A match recording's playlist or piece, from the VPS. Null for anything else. */
 export async function scannerRecFile(env: ScannerEnv, id: string, file: string): Promise<Response | null> {
   if (!env.SCANNER_URL || !/^[0-9a-f]{32}$/.test(id) || !/^(index\.m3u8|seg_\d{9,11}\.ts)$/.test(file)) return null;
