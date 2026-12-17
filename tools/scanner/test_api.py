@@ -45,9 +45,11 @@ class ApiTest(unittest.TestCase):
         rows = [reading("streamer", i, "Red") for i in (2, 5, 8, 11)] + [reading("other", i, "Blue", into=5_000) for i in (0,)]
         self.store.add([(r.login, "uid-" + r.login, r.taken_ms, r.uncertain_ms, r.left, r.right, None, 1.5) for r in rows])
         self.verified = []
+        self.lineups = []
 
-        def fake_verify(login, user_id, start, rounds, teams, team, events=()):
+        def fake_verify(login, user_id, start, rounds, teams, team, events=(), lineup=None):
             self.verified.append(login)
+            self.lineups.append(lineup)
             return {"login": login, "userId": user_id, "team": team, "delaySec": 15} if login == "streamer" else None
 
         self.matcher = Matcher(self.store, fake_verify)
@@ -70,6 +72,15 @@ class ApiTest(unittest.TestCase):
         self.assertEqual([s["login"] for s in res["streams"]], ["streamer"])
         self.assertEqual(res["streams"][0]["team"], "Red")
         self.assertEqual(self.verified, ["streamer"], "only real candidates are checked against VODs")
+
+    def test_the_streamers_team_lineup_goes_to_the_vod_check(self):
+        lineup = [{"team": "Red", "agent": "Jett", "deathsMs": [90_000]}, {"team": "Blue", "agent": "Omen"}, {"team": "Red", "agent": "Sage"}]
+        self.matcher.request({**MATCH, "lineup": lineup})
+        for _ in range(100):
+            if self.matcher.request({**MATCH, "lineup": lineup})["status"] == "done":
+                break
+            time.sleep(0.02)
+        self.assertEqual([(p.agent, p.deaths_ms) for p in self.lineups[0]], [("Jett", [90_000]), ("Sage", [])], "only the streamer's team")
 
     def test_http_server(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(KEY, self.matcher, self.store))
