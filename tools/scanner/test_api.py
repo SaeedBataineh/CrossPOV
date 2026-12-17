@@ -196,6 +196,15 @@ class ApiTest(unittest.TestCase):
         self.assertFalse(seen.first_time("abc", now=1001))
         self.assertTrue(seen.first_time("abc", now=1000 + 10_000), "long after it would fail the time check anyway")
 
+    def test_waits_for_the_last_readings_before_looking(self):
+        from api import readings_ready_at
+        ready = readings_ready_at(START, LENGTH)
+        self.assertGreater(ready, START + LENGTH)
+        self.assertEqual(self.matcher.request(MATCH, now_ms=ready - 1), {"status": "pending"})
+        self.assertNotIn("m1", self.matcher.results, "no job, nothing cached")
+        self.assertEqual(self.matcher.request(MATCH, now_ms=ready), {"status": "pending"})
+        self.assertIn("m1", self.matcher.results, "job started")
+
     def test_too_many_jobs_answer_busy(self):
         gate = threading.Event()
         m = Matcher(self.store, lambda *a, **k: gate.wait(5) and None)

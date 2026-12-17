@@ -259,7 +259,8 @@ async function streamers(region: string, id: string, url: URL, env: Env, ctx?: E
       const wrongGame: WrongGame[] = [];
       const found = await findStreamers(env, match, undefined, new Map([...known].map(([puuid, l]) => [puuid, l.login])), trusted, wrongGame);
       // Remember who streams on which account (checked: live with VALORANT under that name, or saved before).
-      const save = scannerSaveLinks(env, found.map((s) => ({
+      // A channel found by one word of a name is saved only once its VOD showed the match (below).
+      const save = scannerSaveLinks(env, found.filter((s) => !s.byWord).map((s) => ({
         puuid: s.puuid,
         login: s.channel.login.toLowerCase(),
         userId: s.channel.id,
@@ -291,13 +292,24 @@ async function streamers(region: string, id: string, url: URL, env: Env, ctx?: E
   // Teammates never fight you, so there's nothing of theirs to clip: don't
   // have the scanner line up their VOD.
   const myTeam = me ? match.players.find((p) => p.puuid === me)?.team : undefined;
-  const measured = await Promise.all(
-    shown.map(async (s) => {
-      const team = match.players.find((p) => p.puuid === s.puuid)?.team;
-      if (!s.vod || !team || (myTeam && team === myTeam)) return s;
-      return { ...s, verify: await scannerVerify(env, match, s.channel.login, team, "shift") };
-    }),
-  );
+  const measured = (
+    await Promise.all(
+      shown.map(async (s) => {
+        const team = match.players.find((p) => p.puuid === s.puuid)?.team;
+        // Found by one word of a name: their VOD must show this match from that player's side.
+        if (s.byWord && team) {
+          const verify = await scannerVerify(env, match, s.channel.login, team, "check");
+          if (verify.verdict === "different" || verify.verdict === "otherTeam") return null;
+          if (verify.verdict === "match" && ctx) {
+            ctx.waitUntil(scannerSaveLinks(env, [{ puuid: s.puuid, login: s.channel.login.toLowerCase(), userId: s.channel.id, kind: "main", source: "scoreboard" }]));
+          }
+          return { ...s, verify };
+        }
+        if (!s.vod || !team || (myTeam && team === myTeam)) return s;
+        return { ...s, verify: await scannerVerify(env, match, s.channel.login, team, "shift") };
+      }),
+    )
+  ).filter((s) => s !== null);
   const pending = scan.status === "pending" || measured.some((s) => "verify" in s && s.verify?.verdict === "pending");
   return json({ ...all, streamers: measured, suggested, scanner: scan.status }, 200, pending ? 0 : ttl);
 }

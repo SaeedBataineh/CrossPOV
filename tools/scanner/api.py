@@ -65,6 +65,16 @@ MAX_JOBS = 24
 MAX_SKEW_S = 300
 MAX_CANDIDATES = 6
 RESULT_TTL_S = 6 * 3600
+# A match's last previews are taken up to PREVIEW_AGE_MS + MAX_DELAY_MS after
+# it ends, and a sweep takes a few minutes to store them. Looking earlier
+# misses the last rounds' readings (and caches that thin answer for hours),
+# so the job waits until they're in.
+READINGS_SETTLE_MS = 3 * 60_000
+
+
+def readings_ready_at(start: int, length: int) -> int:
+    """Epoch ms after which every reading of this match is stored."""
+    return start + length + PREVIEW_AGE_MS + MAX_DELAY_MS + READINGS_SETTLE_MS
 
 
 def signature(key: bytes, ts: str, method: str, path: str, body: bytes) -> str:
@@ -148,9 +158,11 @@ class Matcher:
         # Each job reads frames in parallel itself; a few jobs at once keeps streamers from queueing.
         self.pool = ThreadPoolExecutor(max_workers=4)
 
-    def request(self, match: dict) -> dict:
+    def request(self, match: dict, now_ms: int | None = None) -> dict:
         mid, start, length, teams, rounds = parse_match(match)
         events = parse_events(match)
+        if (now_ms if now_ms is not None else int(time.time() * 1000)) < readings_ready_at(start, length):
+            return {"status": "pending"}  # not stored: the job starts once the readings are in
         with self.lock:
             now = time.time()
             self.results = {k: v for k, v in self.results.items() if now - v[0] < RESULT_TTL_S}
