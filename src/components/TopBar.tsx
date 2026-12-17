@@ -68,7 +68,7 @@ function SearchBox({ label, query, onQuery }: { label: string; query: string; on
 }
 
 const LENGTHS = [15, 30, 60, 120, 300];
-const lengthLabel = (s: number) => (s > 60 ? `Clip ${s / 60}m` : `Clip ${s}s`);
+const lengthLabel = (s: number) => (s >= 60 && s % 60 === 0 ? `saves last ${s / 60} min` : `saves last ${s}s`);
 
 /**
  * The capture bar (SteelSeries GG-style), across the top of every page:
@@ -104,7 +104,9 @@ export function TopBar({
   const bad = state === "error" || state === "noFfmpeg";
   const game = recording ? status?.game : null;
   const line = !isDesktop ? "Website demo" : recording ? `Recording${game?.name ? ` · ${game.name}` : ""}` : bad ? "Recorder stopped" : state === "waiting" ? "Waiting for a game" : "Starting…";
-  const tone = !isDesktop ? "text-[#a3a3ab]" : recording ? "text-[#ff5c5c]" : bad ? "text-[#e0b84c]" : "text-[#2fd9c4]";
+  // Red REC while recording (like any recorder), yellow when something's wrong, grey while idle.
+  const tone = !isDesktop ? "text-[#a3a3ab]" : recording ? "text-[#ff5c5c]" : bad ? "text-[#e0b84c]" : "text-[#a3a3ab]";
+  const hint = bad ? status?.message : state === "waiting" ? "Recording starts by itself when you open a game." : game?.exe || undefined;
   const lengths = LENGTHS.includes(settings.bufferSeconds) ? LENGTHS : [...LENGTHS, settings.bufferSeconds].sort((a, b) => a - b);
 
   return (
@@ -113,7 +115,7 @@ export function TopBar({
       {searchLabel && <SearchBox label={searchLabel} query={query} onQuery={onQuery} />}
       <span className="flex-1" />
 
-      <span role="status" title={status?.message ?? (game?.exe || undefined)} className={`flex min-w-0 items-center gap-2 text-[11.5px] font-bold tracking-[0.06em] whitespace-nowrap uppercase ${tone}`}>
+      <span role="status" title={hint ?? status?.message ?? undefined} className={`flex min-w-0 items-center gap-2 text-[12px] font-bold tracking-[0.06em] whitespace-nowrap uppercase ${tone}`}>
         <span className="relative grid size-2 shrink-0 place-items-center" aria-hidden>
           {recording && <span className="absolute inset-0 animate-ping rounded-full bg-current opacity-50 motion-reduce:animate-none" />}
           {recording ? <Record size={10} weight="fill" className="relative" /> : <span className="relative size-2 rounded-full bg-current" />}
@@ -122,7 +124,7 @@ export function TopBar({
       </span>
 
       <Select
-        label="Clip length"
+        label="Clip length: how much the hotkey saves"
         className="capture-chip"
         value={settings.bufferSeconds}
         onChange={onLength}

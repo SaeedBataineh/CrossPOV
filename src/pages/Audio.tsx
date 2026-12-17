@@ -52,7 +52,7 @@ function Channel({
       <span className="m tiny muted">{on ? "recorded" : "not recorded"}</span>
       <span className="row" style={{ justifyContent: "flex-end" }}>
         <Toggle label={`Record ${name}`} checked={on} onChange={onToggle} />
-        <span className="pill" style={{ height: 22, padding: "0 6px" }} title="Audio track in the clip file">{on ? track : "—"}</span>
+        <span className="pill" style={{ height: 22, padding: "0 6px" }} title="Audio track in the clip file. Most video editors (and phones) only play track 1.">{on ? track : "—"}</span>
         {extra}
       </span>
     </div>
@@ -78,7 +78,7 @@ export default function Audio({ settings, onSaved }: { settings: Settings; onSav
   }, []);
 
   const setApp = (i: number, patch: Partial<AppAudio>) => set("apps", draft.apps.map((a, j) => (j === i ? { ...a, ...patch } : a)));
-  const micTrack = draft.separateTracks ? "T2" : "T1";
+  const micTrack = draft.separateTracks ? "Track 2" : "Track 1";
   const gameMode = draft.audioMode === "game";
   const notAdded = running.filter((a) => !draft.apps.some((x) => x.exe.toLowerCase() === a.toLowerCase()) && !/^valorant/i.test(a));
   const track1 = [gameMode ? "VALORANT" : "Desktop", ...(gameMode ? draft.apps.filter((a) => a.enabled).map((a) => appName(a.exe)) : [])];
@@ -97,7 +97,7 @@ export default function Audio({ settings, onSaved }: { settings: Settings; onSav
             onToggle={(v) => set("gameAudio", v)}
             volume={draft.gameVolume}
             onVolume={(v) => set("gameVolume", v)}
-            track="T1"
+            track="Track 1"
           />
           {gameMode &&
             draft.apps.map((app, i) => (
@@ -111,7 +111,7 @@ export default function Audio({ settings, onSaved }: { settings: Settings; onSav
                 onToggle={(v) => setApp(i, { enabled: v })}
                 volume={app.volume}
                 onVolume={(v) => setApp(i, { volume: v })}
-                track="T1"
+                track="Track 1"
                 extra={<button type="button" className="b sm icon" style={{ width: 24 }} aria-label={`Remove ${appName(app.exe)}`} onClick={() => set("apps", draft.apps.filter((_, j) => j !== i))}><X size={13} weight="bold" aria-hidden /></button>}
               />
             ))}

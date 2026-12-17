@@ -11,7 +11,7 @@ import { findPairs } from "../lib/pairs";
 import type { Settings } from "../lib/settings";
 import { useFavourites } from "../lib/favourites";
 import { formatSize, type useRecorder } from "../lib/useRecorder";
-import { SquaresFour, Star, Trash, User, X } from "@phosphor-icons/react";
+import { FolderOpen, SquaresFour, Star, Trash, User, X } from "@phosphor-icons/react";
 
 /** A game's logo, when we know it. */
 const brandLogo = (name: string) => {
@@ -44,7 +44,8 @@ export default function Clips({
   recorder: ReturnType<typeof useRecorder>;
   matches: MatchSummary[];
   query: string;
-  onOpen: (c: ClipInfo) => void;
+  /** Opens a clip; [ and ] in the viewer then step through `list` (what's shown here). */
+  onOpen: (c: ClipInfo, list?: ClipInfo[]) => void;
 }) {
   const { clips, refreshClips, notify, show } = recorder;
   const titles = useTitles();
@@ -98,6 +99,8 @@ export default function Clips({
   }, [more, limit]);
 
   const totalBytes = clips.reduce((n, c) => n + c.sizeBytes, 0);
+  /** Past 90% of the space for clips, the oldest start getting deleted soon. */
+  const full = settings.storageLimitGb > 0 && totalBytes > settings.storageLimitGb * 1024 ** 3 * 0.9;
   const run = (f: () => Promise<void>) => () => void f().catch((err) => notify(String(err), "bad"));
 
   /** Gone at once, with Undo in the toast; then to the Recycle Bin. */
@@ -115,6 +118,12 @@ export default function Clips({
       <div className="tabs-row">
         <SegmentedControl label="Show" value={tab} segments={tabs.map((t) => ({ id: t.value, label: t.label, n: t.n, Icon: t.Icon }))} onChange={setTab} />
         <span className="row" style={{ gap: 8 }}>
+        {clips.length > 0 && (
+          <span className={full ? "storage-chip warn" : "storage-chip"} title={full ? "Nearly full: CrossPOV deletes your oldest clips to make room. Raise the limit in Settings › Clips." : undefined}>
+            {formatSize(totalBytes)}{settings.storageLimitGb ? ` of ${settings.storageLimitGb} GB` : ""}
+          </span>
+        )}
+        {isDesktop && <button type="button" className="btn quiet sm-btn" onClick={run(openClipFolder)}><FolderOpen size={15} aria-hidden />Open clips folder</button>}
         {games.length > 1 && (
           <Select label="Game" value={game} onChange={setGame} options={[{ value: "all", label: "All games" }, ...games.map((g) => ({ value: g, label: g, icon: brandLogo(g) }))]} />
         )}
@@ -141,7 +150,7 @@ export default function Clips({
                 key={c.path}
                 clip={c}
                 other={p ? (c.kind === "mine" ? p.theirs : p.mine) : undefined}
-                onPlay={() => onOpen(c)}
+                onPlay={() => onOpen(c, shown)}
                 onReveal={isDesktop ? run(() => revealClip(c.path)) : undefined}
                 onDelete={() => remove(c)}
                 selected={picked.has(c.path)}
@@ -156,7 +165,7 @@ export default function Clips({
           <b>{tab === "fav" && clips.length ? "No favourites yet" : clips.length ? "No clips match" : tab === "theirs" ? "No streamer clips yet" : "No clips yet"}</b>
           <span>
             {tab === "fav" && clips.length
-              ? "Hover a clip and click its star to keep it here."
+              ? "Right-click a clip and pick Add to favourites."
               : clips.length
               ? "Try another search or tab."
               : tab === "theirs"
@@ -168,12 +177,6 @@ export default function Clips({
 
       {more && <div ref={end} className="load-more" aria-hidden="true" />}
 
-      {clips.length > 0 && (
-        <footer className="page-foot">
-          <span>{formatSize(totalBytes)}{settings.storageLimitGb ? ` of ${settings.storageLimitGb} GB used` : " used"}</span>
-          {isDesktop && <button type="button" className="linkish" onClick={run(openClipFolder)}>Open clips folder</button>}
-        </footer>
-      )}
     </section>
   );
 }

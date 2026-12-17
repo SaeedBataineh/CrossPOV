@@ -14,7 +14,9 @@ import { DEFAULT_SETTINGS, REGIONS, type Settings } from "./lib/settings";
 import { useMatches } from "./lib/useMatches";
 import { useRecorder } from "./lib/useRecorder";
 import { h265Plays } from "./lib/media";
+import { friendlyError } from "./lib/errors";
 import Home from "./pages/Home";
+import type { Section as SettingsSection } from "./pages/Settings";
 
 // Home ships in the first chunk; the other screens load when opened.
 const Clips = lazy(() => import("./pages/Clips"));
@@ -35,16 +37,26 @@ export default function App() {
     }
   });
   /** The clip open in the viewer, over whichever page you came from. */
-  const [viewing, setViewing] = useState<ClipInfo | null>(null);
-  const setPage = useCallback((p: Page) => {
+  const [viewing, setViewingState] = useState<ClipInfo | null>(null);
+  /** What [ and ] step through in the viewer: the list the clip was opened from (paths), or every clip. */
+  const [browse, setBrowse] = useState<string[] | null>(null);
+  const setViewing = useCallback((c: ClipInfo | null, list?: ClipInfo[]) => {
+    setViewingState(c);
+    if (list) setBrowse(list.map((x) => x.path));
+    else if (!c) setBrowse(null);
+  }, []);
+  /** Which Settings section opens, e.g. Account from "Add your Riot ID". */
+  const [settingsTab, setSettingsTab] = useState<SettingsSection | undefined>(undefined);
+  const setPage = useCallback((p: Page, section?: SettingsSection) => {
     setPageState(p);
+    setSettingsTab(section);
     setViewing(null);
     try {
       sessionStorage.setItem("page", p);
     } catch {
       /* not remembered: fine */
     }
-  }, []);
+  }, [setViewing]);
   const [query, setQuery] = useState("");
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -98,7 +110,8 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, settings, hevcRecords]);
 
-  const closeViewer = useCallback(() => setViewing(null), []);
+  const closeViewer = useCallback(() => setViewing(null), [setViewing]);
+  const order = browse ? browse.map((p) => recorder.clips.find((c) => c.path === p)).filter((c): c is ClipInfo => Boolean(c)) : undefined;
   const search = !viewing && page === "home" ? "Search maps, agents, players, streamers" : !viewing && page === "clips" ? "Search clips" : undefined;
   const title = viewing ? "Clip" : { home: "Home", clips: "Clips", streamers: "Streamers", settings: "Settings" }[page];
 
@@ -122,11 +135,11 @@ export default function App() {
           }}
         />
         <main className="main" ref={mainRef}>
-          {loadError && <Notice tone="bad">Could not load settings, using defaults: {loadError}</Notice>}
+          {loadError && <Notice tone="bad">Your settings couldn't be loaded, so CrossPOV is using the defaults for now. {friendlyError(loadError)}</Notice>}
           {status?.hotkeyError && <Notice tone="warn">{status.hotkeyError}</Notice>}
           {status?.audioWarning && <Notice tone="warn">{status.audioWarning}</Notice>}
           {status?.message && ["error", "noFfmpeg", "starting"].includes(status.state) && (
-            <Notice tone={status.state === "starting" ? "info" : "bad"}>{status.message}</Notice>
+            <Notice tone={status.state === "starting" ? "info" : "bad"}>{status.state === "starting" ? status.message : friendlyError(status.message)}</Notice>
           )}
           {matchesState.status?.regionHint && matchesState.status.regionHint !== settings.region && (
             <Notice tone="info">
@@ -144,10 +157,11 @@ export default function App() {
               </button>
             </Notice>
           )}
-          {isDesktop && !settings.riotId && page !== "settings" && (
+          {/* Home has its own Riot ID setup; Settings is where it's typed. */}
+          {isDesktop && !settings.riotId && page !== "settings" && page !== "home" && (
             <Notice tone="warn">
-              Add your Riot ID so CrossPOV can find streamers in your matches.{" "}
-              <button type="button" className="linkish" onClick={() => setPage("settings")}>Open Settings</button>
+              Add your Riot ID so CrossPOV can find your matches and the streamers in them.{" "}
+              <button type="button" className="linkish" onClick={() => setPage("settings", "account")}>Add Riot ID</button>
             </Notice>
           )}
           <Suspense fallback={<p className="muted">Loading…</p>}>
@@ -157,11 +171,12 @@ export default function App() {
               <Viewer
                 clip={viewing}
                 clips={recorder.clips}
+                order={order}
                 matches={matchesState.matches}
                 streamers={matchesState.streamers}
                 settings={settings}
                 onBack={closeViewer}
-                onOpen={setViewing}
+                onOpen={(c) => setViewing(c)}
                 onDeleted={() => {
                   setViewing(null);
                   recorder.refreshClips();
@@ -172,10 +187,10 @@ export default function App() {
               />
             ) : (
               <>
-                {page === "home" && <Home settings={settings} matchesState={matchesState} recorder={recorder} query={query} onNavigate={setPage} onOpen={setViewing} />}
-                {page === "clips" && <Clips settings={settings} recorder={recorder} matches={matchesState.matches} query={query} onOpen={setViewing} />}
-                {page === "streamers" && <Streamers settings={settings} recorder={recorder} matchesState={matchesState} onNavigate={setPage} onOpen={setViewing} />}
-                {page === "settings" && <SettingsPage settings={settings} onSaved={onSaved} hevcRecords={hevcRecords} />}
+                {page === "home" && <Home settings={settings} matchesState={matchesState} recorder={recorder} query={query} onNavigate={setPage} onOpen={(c) => setViewing(c)} />}
+                {page === "clips" && <Clips settings={settings} recorder={recorder} matches={matchesState.matches} query={query} onOpen={(c, list) => setViewing(c, list)} />}
+                {page === "streamers" && <Streamers settings={settings} recorder={recorder} matchesState={matchesState} onNavigate={setPage} onOpen={(c) => setViewing(c)} />}
+                {page === "settings" && <SettingsPage key={settingsTab ?? "default"} settings={settings} onSaved={onSaved} hevcRecords={hevcRecords} start={settingsTab} />}
               </>
             )}
             </div>

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Camera, CaretLeft, CaretRight, FolderOpen, PencilSimple, Trash } from "@phosphor-icons/react";
 import { PlayerControls, fine, type Range } from "../components/ClipPlayer";
 import { Avatar, cardMeta, cardTitle, clipPicture, renameClip } from "../components/ui";
-import { clipVideoSrc, copyForDiscord, scrubProxy, findMe, isDesktop, openClip, revealClip, saveFrame, syncStreamerClips, trimClip, type ClipInfo, type MatchStreamers, type MatchSummary } from "../lib/backend";
+import { clipVideoSrc, scrubProxy, findMe, isDesktop, openClip, revealClip, saveFrame, syncStreamerClips, trimClip, type ClipInfo, type MatchStreamers, type MatchSummary } from "../lib/backend";
 import { result, resultColor } from "../lib/matchInfo";
 import { findPairs, fightMarks, matchOf, pairsWith, vodLink } from "../lib/pairs";
 import type { Settings } from "../lib/settings";
@@ -141,6 +141,7 @@ function SideBySide({ mine, theirs, mineSrc, theirSrc, offsetSec, onSaveTiming }
 export default function Viewer({
   clip,
   clips,
+  order,
   matches,
   streamers,
   settings,
@@ -153,6 +154,8 @@ export default function Viewer({
 }: {
   clip: ClipInfo;
   clips: ClipInfo[];
+  /** What [ and ] step through: the filtered list the clip was opened from. Every clip when not given. */
+  order?: ClipInfo[];
   matches: MatchSummary[];
   streamers: Record<string, MatchStreamers>;
   settings: Settings;
@@ -182,6 +185,7 @@ export default function Viewer({
   /** The part to keep while cutting; null when not cutting. */
   const [trim, setTrim] = useState<Range | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const saveRef = useRef<((exact: boolean) => void) | null>(null);
   useEffect(() => setTrim(null), [clip, view]);
 
   const match = matchOf(clip, matches) ?? (pair ? matchOf(pair.mine, matches) : undefined);
@@ -194,10 +198,11 @@ export default function Viewer({
   const vod = theirs ? vodLink(theirs) : null;
   const more = match ? clips.filter((c) => c.path !== mine?.path && c.path !== theirs?.path && matchOf(c, matches)?.id === match.id) : [];
 
-  // Previous / next clip, in the order of your clip list (newest first).
-  const at = clips.findIndex((c) => c.path === clip.path);
-  const prev = at > 0 ? clips[at - 1] : undefined;
-  const next = at >= 0 && at < clips.length - 1 ? clips[at + 1] : undefined;
+  // Previous / next clip: in the list you opened it from (its tab, search and sort), else every clip newest first.
+  const list = order?.some((c) => c.path === clip.path) ? order : clips;
+  const at = list.findIndex((c) => c.path === clip.path);
+  const prev = at > 0 ? list[at - 1] : undefined;
+  const next = at >= 0 && at < list.length - 1 ? list[at + 1] : undefined;
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -206,6 +211,11 @@ export default function Viewer({
       if (e.key === "Escape") onBack();
       else if (e.key === "[" && prev) onOpen(prev);
       else if (e.key === "]" && next) onOpen(next);
+      // While cutting: Enter is Quick save, Shift+Enter the exact Save cut.
+      else if (e.key === "Enter" && saveRef.current && !(e.target instanceof HTMLButtonElement)) {
+        e.preventDefault();
+        saveRef.current(e.shiftKey);
+      }
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -234,9 +244,8 @@ export default function Viewer({
     }
   }
 
-  /** The clip on screen, and the part a cut or Discord copy uses. */
+  /** The clip on screen, the one a cut uses. */
   const target = shownClip ?? clip;
-  const part = trim ?? { start: 0, end: target.durationSec ?? 0 };
 
   async function saveCut(exact: boolean) {
     if (!trim) return;
@@ -253,6 +262,9 @@ export default function Viewer({
     }
   }
 
+  // Enter / Shift+Enter reach the cut through this (null when not cutting or busy).
+  saveRef.current = trim && !busy ? (exact: boolean) => void saveCut(exact) : null;
+
   async function frame() {
     const at = video.current?.currentTime ?? 0;
     try {
@@ -260,18 +272,6 @@ export default function Viewer({
       notify("Saved the frame as a full-size picture (in Frames, next to your clips).", "good");
     } catch (err) {
       notify(String(err), "bad");
-    }
-  }
-
-  async function discord() {
-    setBusy("Making a Discord copy…");
-    try {
-      const bytes = await copyForDiscord(target.path, part.start, part.end);
-      notify(`Copied (${formatSize(bytes)}). Paste it into Discord with Ctrl+V.`, "good");
-    } catch (err) {
-      notify(String(err), "bad");
-    } finally {
-      setBusy(null);
     }
   }
 
@@ -363,9 +363,8 @@ export default function Viewer({
                         <span className="muted">{(trim.end - trim.start).toFixed(1)} s · drag the blue handles, or press I / O at the playhead</span>
                       </div>
                       <div className="row-wrap" style={{ gap: 8 }}>
-                        <button type="button" className="btn primary sm-btn" disabled={Boolean(busy)} onClick={() => void saveCut(true)} title="Re-encodes on your graphics card: frame-exact, a few seconds">Save cut</button>
-                        <button type="button" className="btn quiet sm-btn" disabled={Boolean(busy)} onClick={() => void saveCut(false)} title="Instant, no quality loss; starts on the nearest keyframe (up to ~1 s early)">Quick save</button>
-                        <button type="button" className="btn quiet sm-btn" disabled={Boolean(busy)} onClick={() => void discord()}>Copy for Discord</button>
+                        <button type="button" className="btn primary sm-btn" disabled={Boolean(busy)} onClick={() => void saveCut(true)} title="Re-encodes on your graphics card: frame-exact, a few seconds (Shift+Enter)">Save cut</button>
+                        <button type="button" className="btn quiet sm-btn" disabled={Boolean(busy)} onClick={() => void saveCut(false)} title="Instant, no quality loss; starts on the nearest keyframe (up to ~1 s early) (Enter)">Quick save</button>
                         <button type="button" className="linkish muted small" onClick={() => setTrim(null)}>Cancel (Esc)</button>
                         {busy && <span className="muted small" role="status">{busy}</span>}
                       </div>
@@ -413,11 +412,6 @@ export default function Viewer({
           )}
 
           <span className="spacer" />
-          {isDesktop && !trim && view !== "both" && (
-            <button type="button" className="btn primary full" disabled={Boolean(busy)} onClick={() => void discord()} title="Makes a copy that fits Discord's free 10 MB limit and copies it, ready to paste">
-              {busy ?? "Copy for Discord"}
-            </button>
-          )}
           {isDesktop && <button type="button" className="btn quiet full" onClick={run(() => openClip((shownClip ?? clip).path))}>Open in your video player</button>}
         </aside>
       </div>

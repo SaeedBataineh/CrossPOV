@@ -54,7 +54,10 @@ const SHORTCUTS: [string, string][] = [
   ["B", "Bookmark this moment"],
   ["+ / −", "Zoom the timeline"],
   ["M · F", "Mute · fullscreen"],
-  ["Esc", "Stop cutting"],
+  ["< / >", "Slower / faster"],
+  ["Enter · Shift + Enter", "Quick save · exact save (while cutting)"],
+  ["[ / ]", "Previous / next clip"],
+  ["Esc", "Stop cutting · back"],
 ];
 
 /**
@@ -429,6 +432,14 @@ export function PlayerControls({
         "+": () => zoomBy(1.6),
         "=": () => zoomBy(1.6),
         "-": () => zoomBy(1 / 1.6),
+        "<": () => {
+          const i = SPEEDS.findIndex((x) => x >= v.playbackRate);
+          v.playbackRate = SPEEDS[Math.max(0, (i < 0 ? SPEEDS.length : i) - 1)];
+        },
+        ">": () => {
+          const i = SPEEDS.findIndex((x) => x > v.playbackRate);
+          v.playbackRate = SPEEDS[i < 0 ? SPEEDS.length - 1 : i];
+        },
         i: () => {
           if (!canTrim || !onTrimRef.current) return;
           if (!cutting) startCut();

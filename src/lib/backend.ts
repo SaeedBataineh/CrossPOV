@@ -260,12 +260,6 @@ export async function trimClip(path: string, start: number, end: number, exact: 
   return tauriInvoke<ClipInfo>("trim_clip", { path, start, end, exact });
 }
 
-/** Makes a copy that fits Discord's free upload limit and puts it on the clipboard. Returns its size in bytes. */
-export async function copyForDiscord(path: string, start: number, end: number): Promise<number> {
-  if (!isDesktop) throw NEEDS_APP("Copy for Discord");
-  return tauriInvoke<number>("copy_for_discord", { path, start, end });
-}
-
 /** Saves the frame at `at` seconds as a full-size PNG (in "Frames") and shows it. */
 export async function saveFrame(path: string, at: number): Promise<string> {
   if (!isDesktop) throw NEEDS_APP("Saving a frame");
