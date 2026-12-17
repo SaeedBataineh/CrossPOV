@@ -1,17 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowClockwise, ArrowCounterClockwise, CaretLeft, CornersOut, FilmStrip, MagnifyingGlass, MusicNotes, Pause, Play, Plus, Scissors, SpeakerHigh, SpeakerSlash, Trash } from "@phosphor-icons/react";
 import { Select } from "../components/Select";
 import { cardTitle, clipPicture } from "../components/ui";
+import { openContextMenu } from "../components/ContextMenu";
 import { audioFileInfo, audioFileSrc, audioPeaks, clipVideoSrc, exportEdit, isDesktop, onExportProgress, pickAudioFiles, shownMs, type ClipInfo } from "../lib/backend";
 import {
   audioLen,
   clipAt,
   clipLen,
-  clipStarts,
-  dropIndex,
+  byTime,
+  clipEnd,
   emptyProject,
   exportPayload,
   fmtTime,
+  freeSpot,
+  migrate,
   moveClip,
   newId,
   placeAudio,
@@ -110,13 +113,24 @@ function Wave({ path, audio, from, to, color }: { path: string; audio: boolean; 
       if (!g) return;
       g.clearRect(0, 0, w, h);
       if (!peaks?.length) return;
+      // Game sound is loud nearly all the time, so raw peaks fill the strip.
+      // Spread this file's quiet..loud range over the height instead.
+      const sorted = peaks.slice().sort((x, y) => x - y);
+      const lo = sorted[Math.floor(sorted.length * 0.05)] ?? 0;
+      const hi = sorted[sorted.length - 1] ?? 1;
+      const range = Math.max(hi - lo, 1e-3);
       g.fillStyle = color;
       const step = Math.max(2, Math.round(3 * devicePixelRatio));
       const bar = Math.max(1, step - 1);
       for (let x = 0; x < w; x += step) {
         const f = from + ((to - from) * x) / w;
-        const v = peaks[Math.min(peaks.length - 1, Math.max(0, Math.floor(f * peaks.length)))] ?? 0;
-        const bh = Math.max(1, v * h * 0.9);
+        // The loudest bin under this bar.
+        const i0 = Math.max(0, Math.floor(f * peaks.length));
+        const i1 = Math.min(peaks.length, Math.max(i0 + 1, Math.ceil((from + ((to - from) * (x + step)) / w) * peaks.length)));
+        let v = 0;
+        for (let i = i0; i < i1; i++) v = Math.max(v, peaks[i]);
+        const k = Math.min(1, Math.max(0, (v - lo) / range));
+        const bh = Math.max(1, (0.08 + 0.84 * k * k) * h);
         g.fillRect(x, (h - bh) / 2, bar, bh);
       }
     };
@@ -202,7 +216,7 @@ export default function Editor({
   show: ShowToast;
 }) {
   useTitles();
-  const { project, commit, begin, live, undo, redo, canUndo, canRedo } = useHistory(() => load<Project>(SAVE_KEY, emptyProject()));
+  const { project, commit, begin, live, undo, redo, canUndo, canRedo } = useHistory(() => migrate(load<Project>(SAVE_KEY, emptyProject())));
   const [sel, setSel] = useState<Sel>(null);
   const [tab, setTab] = useState<Tab>("clips");
   const [query, setQuery] = useState("");
@@ -217,7 +231,6 @@ export default function Editor({
   const audios = useRef(new Map<string, HTMLAudioElement>());
   const playerRef = useRef<HTMLDivElement>(null);
   const total = totalLen(project);
-  const starts = useMemo(() => clipStarts(project.clips), [project.clips]);
 
   // Kept as you go, so leaving and coming back finds your edit.
   useEffect(() => save(SAVE_KEY, project), [project]);
@@ -236,12 +249,14 @@ export default function Editor({
         notify("This clip can't be edited in the app (MKV). Pick an MP4 clip.", "info");
         return;
       }
-      const v: VClip = { id: newId(), path: c.path, name: cardTitle(c), thumb: clipPicture(c), duration: c.durationSec ?? 30, start: 0, end: c.durationSec ?? 30, volume: 1, speed: 1 };
+      const len = c.durationSec ?? 30;
+      const id = newId();
       commit((p) => {
-        const i = at == null ? p.clips.length : dropIndex(p.clips, at);
-        return { ...p, clips: [...p.clips.slice(0, i), v, ...p.clips.slice(i)] };
+        // Where it's dropped (or after the last clip), moved only as far as it takes not to cover another clip.
+        const v: VClip = { id, path: c.path, name: cardTitle(c), thumb: clipPicture(c), at: freeSpot(p.clips, len, at ?? totalLen(p)), duration: len, start: 0, end: len, volume: 1, speed: 1 };
+        return { ...p, clips: byTime([...p.clips, v]) };
       });
-      setSel({ kind: "v", id: v.id });
+      setSel({ kind: "v", id });
     },
     [commit, notify],
   );
@@ -318,7 +333,8 @@ export default function Editor({
     }
   }, []);
 
-  // Playback: the clip playing drives the clock; audio files follow it.
+  // Playback: the clip playing drives the clock (in a gap, the wall clock
+  // does, over a black picture); audio files follow it.
   useEffect(() => {
     if (!playing) {
       videos.current.forEach((v) => v.pause());
@@ -327,6 +343,7 @@ export default function Editor({
     }
     let raf = 0;
     let idx = -1;
+    let last = performance.now();
     const startClip = (i: number, fileTime: number) => {
       const c = proj.current.clips[i];
       const v = videos.current.get(c.path);
@@ -338,35 +355,47 @@ export default function Editor({
       v.volume = muteRef.current.video ? 0 : c.volume;
       void v.play().catch(() => undefined);
     };
-    if (tRef.current >= total - 0.05) tRef.current = 0;
-    const first = clipAt(proj.current.clips, tRef.current);
-    if (!first) {
+    const end0 = totalLen(proj.current);
+    if (end0 <= 0) {
       setPlaying(false);
       return;
     }
-    startClip(first.index, first.fileTime);
-    const tick = () => {
+    if (tRef.current >= end0 - 0.05) tRef.current = 0;
+    const first = clipAt(proj.current.clips, tRef.current);
+    if (first) startClip(first.index, first.fileTime);
+    const tick = (ts: number) => {
       const p = proj.current;
-      const c = p.clips[idx];
+      const end = totalLen(p);
+      const wall = Math.max(0, (ts - last) / 1000);
+      last = ts;
+      let now = tRef.current;
+      const c = idx >= 0 ? p.clips[idx] : undefined;
       const v = c && videos.current.get(c.path);
-      if (!c || !v) {
+      if (c && v) {
+        v.volume = muteRef.current.video ? 0 : c.volume;
+        v.playbackRate = c.speed;
+        now = c.at + Math.max(0, v.currentTime - c.start) / c.speed;
+        if (v.currentTime >= c.end - 0.03 || v.ended) {
+          v.pause();
+          now = clipEnd(c);
+          idx = -1;
+        }
+      } else {
+        // A gap (or a clip still loading): time just runs.
+        idx = -1;
+        now += wall;
+      }
+      if (now >= end - 0.001) {
+        videos.current.forEach((o) => o.pause());
+        audios.current.forEach((o) => o.pause());
+        tRef.current = end;
+        setT(end);
         setPlaying(false);
         return;
       }
-      const s = clipStarts(p.clips)[idx];
-      v.volume = muteRef.current.video ? 0 : c.volume;
-      v.playbackRate = c.speed;
-      let now = s + Math.max(0, v.currentTime - c.start) / c.speed;
-      if (v.currentTime >= c.end - 0.03 || v.ended) {
-        if (idx + 1 >= p.clips.length) {
-          v.pause();
-          tRef.current = totalLen(p);
-          setT(tRef.current);
-          setPlaying(false);
-          return;
-        }
-        now = s + clipLen(c);
-        startClip(idx + 1, p.clips[idx + 1].start);
+      if (idx < 0) {
+        const hit = clipAt(p.clips, now);
+        if (hit) startClip(hit.index, hit.fileTime);
       }
       tRef.current = now;
       setT(now);
@@ -526,13 +555,10 @@ export default function Editor({
     } else if (d.kind === "vtrim" && d.orig && d.edge) {
       const o = d.orig as VClip;
       const base = d.edge === "start" ? o.start : o.end;
-      live((p) => ({ ...p, clips: p.clips.map((c) => (c.id === d.id ? trimClip(o, d.edge!, base + dt * o.speed) : c)) }));
-    } else if (d.kind === "vmove" && d.moved) {
-      live((p) => {
-        const from = p.clips.findIndex((c) => c.id === d.id);
-        const to = dropIndex(p.clips, now, d.id);
-        return to === from ? p : { ...p, clips: moveClip(p.clips, from, to) };
-      });
+      live((p) => ({ ...p, clips: p.clips.map((c) => (c.id === d.id ? trimClip(o, d.edge!, base + dt * o.speed, p.clips) : c)) }));
+    } else if (d.kind === "vmove" && d.orig && d.moved) {
+      const o = d.orig as VClip;
+      live((p) => ({ ...p, clips: moveClip(p.clips, o.id, o.at + dt) }));
     } else if (d.kind === "atrim" && d.orig && d.edge) {
       const o = d.orig as AClip;
       const base = d.edge === "start" ? o.start : o.end;
@@ -557,6 +583,35 @@ export default function Editor({
       return;
     }
     commit((p) => ({ ...p }));
+  }
+
+  /** Right-click on a clip or audio file on the timeline. */
+  function onItemMenu(e: ReactMouseEvent, kind: "v" | "a", id: string) {
+    e.preventDefault();
+    e.stopPropagation();
+    setPlaying(false);
+    setSel({ kind, id });
+    const where = timeAtX(e.clientX);
+    const remove = () => {
+      commit((p) => (kind === "v" ? { ...p, clips: p.clips.filter((c) => c.id !== id) } : { ...p, audio: p.audio.filter((a) => a.id !== id) }));
+      setSel(null);
+    };
+    const split = splitAt(proj.current, where, { kind, id });
+    openContextMenu(e.clientX, e.clientY, [
+      ...(split
+        ? [
+            {
+              label: "Split here",
+              icon: <Scissors size={15} />,
+              run: () => {
+                const next = splitAt(proj.current, where, { kind, id });
+                if (next) commit(next);
+              },
+            },
+          ]
+        : []),
+      { label: "Delete", icon: <Trash size={15} />, danger: true, separator: Boolean(split), run: remove },
+    ]);
   }
 
   // ---------- Dropping from the left ----------
@@ -656,8 +711,7 @@ export default function Editor({
                         e.dataTransfer.setData(CLIP_MIME, c.path);
                         e.dataTransfer.effectAllowed = "copy";
                       }}
-                      onClick={() => addClip(c)}
-                      title={playable(c) ? "Click to add at the end, or drag onto the timeline" : "MKV clips can't be edited in the app"}
+                      title={playable(c) ? "Drag onto the timeline" : "MKV clips can't be edited in the app"}
                     >
                       <span className="ed-thumb">
                         {pic && <img src={pic} alt="" loading="lazy" draggable={false} onError={(e) => (e.currentTarget.style.display = "none")} />}
@@ -689,11 +743,7 @@ export default function Editor({
                       e.dataTransfer.setData(AUDIO_MIME, a.path);
                       e.dataTransfer.effectAllowed = "copy";
                     }}
-                    onClick={() => addAudio(a, tRef.current)}
-                    title="Click to add at the playhead, or drag onto Audio 1 or Audio 2"
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => e.key === "Enter" && addAudio(a, tRef.current)}
+                    title="Drag onto Audio 1 or Audio 2"
                   >
                     <span className="ed-row-text">
                       <b>{a.name}</b>
@@ -741,7 +791,7 @@ export default function Editor({
             {!project.clips.length && (
               <div className="ed-hint">
                 <FilmStrip size={28} />
-                <span>Click a clip on the left, or drag it onto the timeline.</span>
+                <span>Drag a clip from the left onto the timeline.</span>
               </div>
             )}
           </div>
@@ -823,7 +873,7 @@ export default function Editor({
               )}
             </>
           ) : (
-            <span className="muted ed-tip">Click a clip to change its volume{project.clips.length ? " or speed" : ""}. Drag edges to trim, drag clips to move them.</span>
+            <span className="muted ed-tip">Click a clip to change its volume{project.clips.length ? " or speed" : ""}. Drag edges to trim, drag clips to move them, right-click to delete.</span>
           )}
           <span className="spacer" />
           <button type="button" className="ed-tool" onClick={doSplit} disabled={!canSplit} title="Split at the playhead (S)">
@@ -855,12 +905,13 @@ export default function Editor({
           <div className="ed-lanes" ref={laneRef} onPointerDown={onLanePointerDown}>
             <div className="ed-ruler">{ticks}</div>
             <div className="ed-lane v" onDragOver={allowDrop(CLIP_MIME)} onDrop={onDropVideo}>
-              {project.clips.map((c, i) => (
+              {project.clips.map((c) => (
                 <div
                   key={c.id}
                   className={`ed-clip${sel?.id === c.id ? " sel" : ""}${mute.video ? " muted" : ""}`}
-                  style={{ left: starts[i] * pps, width: Math.max(4, clipLen(c) * pps - 2) }}
+                  style={{ left: c.at * pps, width: Math.max(4, clipLen(c) * pps - 2) }}
                   onPointerDown={(e) => onItemPointerDown(e, "v", c.id)}
+                  onContextMenu={(e) => onItemMenu(e, "v", c.id)}
                 >
                   <span className="ed-strip" style={c.thumb ? { backgroundImage: `url("${c.thumb}")` } : undefined} />
                   <Wave path={c.path} audio={false} from={c.start / c.duration} to={c.end / c.duration} color="rgba(106,183,255,0.6)" />
@@ -884,6 +935,7 @@ export default function Editor({
                       className={`ed-audio${sel?.id === a.id ? " sel" : ""}${(track === 1 ? mute.a1 : mute.a2) ? " muted" : ""}`}
                       style={{ left: a.at * pps, width: Math.max(4, audioLen(a) * pps) }}
                       onPointerDown={(e) => onItemPointerDown(e, "a", a.id)}
+                      onContextMenu={(e) => onItemMenu(e, "a", a.id)}
                     >
                       <Wave path={a.path} audio from={a.start / a.duration} to={a.end / a.duration} color="rgba(63,208,127,0.55)" />
                       <span className="ed-label">{a.name}</span>

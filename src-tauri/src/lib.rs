@@ -1044,7 +1044,7 @@ async fn export_edit(app: AppHandle, state: State<'_, AppState>, project: montag
         for (c, file) in project.clips.iter().zip(clip_files) {
             let (s, has_audio) = montage::probe(&describe(&file));
             size = size.or(s);
-            inputs.push(montage::ClipIn { file, start: c.start, end: c.end, volume: c.volume, speed: c.speed, has_audio });
+            inputs.push(montage::ClipIn { file, at: c.at, start: c.start, end: c.end, volume: c.volume, speed: c.speed, has_audio });
         }
         let audio: Vec<_> = project
             .audio
