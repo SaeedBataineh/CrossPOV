@@ -667,7 +667,8 @@ mod tests {
         let mut m = game();
         m.players = vec![p("me", "Blue"), p("a1", "Blue"), p("e1", "Red"), p("e2", "Red"), p("e3", "Red")];
         m.rounds.iter_mut().for_each(|r| r.winner = Some("Blue".into()));
-        // Round 2: a1 falls (1v3), then your 3K. Round 3: a1 falls (1v3), one kill, round won.
+        // Round 2: a1 falls (1v3), then your 3K. Round 3: a1 falls (1v3), one kill, round
+        // won some other way: not a clutch of yours.
         m.kills = vec![
             k(1, 110_000, "e1", "a1"),
             k(1, 120_000, "me", "e1"),
@@ -679,9 +680,8 @@ mod tests {
         let zero = 1_000_000;
         let s = Settings::default();
         let got = moments(&m, "me", &s, zero);
-        assert_eq!(got.len(), 2);
+        assert_eq!(got.len(), 1);
         assert_eq!((got[0].round, got[0].label(), got[0].start_ms, got[0].end_ms), (2, "1v3_3K".to_string(), zero + 105_000, zero + 136_000));
-        assert_eq!((got[1].round, got[1].label(), got[1].kills), (3, "1v3".to_string(), 1));
         let off = Settings { auto_clip_clutches: false, ..Settings::default() };
         assert_eq!(moments(&m, "me", &off, zero).iter().map(|x| x.label()).collect::<Vec<_>>(), ["3K"]);
     }

@@ -1,8 +1,10 @@
 //! Your clutches in a VALORANT match, from its kill feed: rounds where you
 //! were the last one alive on your team against 2 or more (a 1vX), or one of
 //! two alive against 4 or 5. Dying while a teammate is still up makes it their
-//! clutch, not yours. Autoclip cuts them from your recording, and the streamer
-//! worker cuts the same moments from streaming teammates' VODs.
+//! clutch, not yours. And you have to actually clutch it: every enemy left when
+//! it started dies, and you kill most of them. Autoclip cuts them from your
+//! recording, and the streamer worker cuts the same moments from streaming
+//! teammates' VODs.
 
 use std::collections::{HashMap, HashSet};
 
@@ -99,6 +101,19 @@ pub fn clutches(m: &MatchSummary, me: &str, won_only: bool) -> Vec<Clutch> {
             }
         }
         let Some((at, allies, enemies)) = found else { continue };
+        // It's only a clutch if the enemies left when it started all died,
+        // and you killed most of them (all of them in a plain 1vX).
+        let before: HashSet<&str> = kills.iter().filter(|k| k.at_ms < at).map(|k| k.victim.as_str()).collect();
+        let left: Vec<&str> =
+            m.players.iter().filter(|p| p.team != my_team && !before.contains(p.puuid.as_str())).map(|p| p.puuid.as_str()).collect();
+        let killed_by = |id: &str| kills.iter().find(|k| k.victim == id && k.at_ms >= at).map(|k| k.killer.as_str());
+        if left.iter().any(|id| killed_by(id).is_none()) {
+            continue; // Someone survived, or the spike / a defuse decided it.
+        }
+        let mine = left.iter().filter(|id| killed_by(id) == Some(me)).count();
+        if mine * 2 <= left.len() {
+            continue;
+        }
         let my_team_won = m.rounds.iter().find(|r| r.index == round).and_then(|r| r.winner.as_deref()).map(|w| w == my_team);
         if won_only && my_team_won != Some(true) {
             continue;
@@ -158,11 +173,13 @@ mod tests {
             kill(0, 30_000, "e3", "a4"), // and becomes a 1v4
             kill(0, 40_000, "me", "e2"),
             kill(0, 45_000, "me", "e3"),
+            kill(0, 46_000, "me", "e4"),
+            kill(0, 47_000, "me", "e5"),
         ];
         let c = clutches(&game(kills, ["Blue", "Red", "Red"]), "me", true);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].label(), "1v4");
-        assert_eq!((c[0].start_ms, c[0].end_ms, c[0].kills, c[0].won), (16_000, 51_000, 3, Some(true)));
+        assert_eq!((c[0].start_ms, c[0].end_ms, c[0].kills, c[0].won), (16_000, 53_000, 5, Some(true)));
     }
 
     #[test]
@@ -190,19 +207,18 @@ mod tests {
     }
 
     #[test]
-    fn lost_clutches_only_when_asked() {
+    fn a_clutch_you_lose_is_not_clipped() {
         let kills = vec![
             kill(2, 210_000, "e1", "a1"),
             kill(2, 211_000, "e1", "a2"),
             kill(2, 212_000, "e1", "a3"),
             kill(2, 213_000, "e1", "a4"),
+            kill(2, 215_000, "me", "e2"),
             kill(2, 220_000, "e1", "me"),
         ];
         let m = game(kills, ["Red", "Red", "Red"]);
         assert!(clutches(&m, "me", true).is_empty());
-        let c = clutches(&m, "me", false);
-        assert_eq!((c[0].label().as_str(), c[0].won, c[0].kills), ("1v5", Some(false), 0));
-        assert_eq!(c[0].end_ms, 226_000);
+        assert!(clutches(&m, "me", false).is_empty());
     }
 
     #[test]
@@ -237,15 +253,46 @@ mod tests {
             kill(0, 11_000, "e1", "a2"),
             kill(0, 12_000, "e1", "a3"), // 2v5
             kill(0, 20_000, "e1", "a4"), // 1v5
-            kill(0, 30_000, "e1", "me"),
+            kill(0, 25_000, "me", "e1"),
+            kill(0, 26_000, "me", "e2"),
+            kill(0, 27_000, "me", "e3"),
+            kill(0, 28_000, "me", "e4"),
+            kill(0, 29_000, "me", "e5"),
         ];
-        let c = clutches(&game(kills, ["Red", "Red", "Red"]), "me", false);
+        let c = clutches(&game(kills, ["Blue", "Red", "Red"]), "me", true);
         assert_eq!((c.len(), c[0].label().as_str()), (1, "1v5"));
     }
 
     #[test]
+    fn a_clutch_with_no_kills_of_yours_is_not_clipped() {
+        // You're the last one up, the spike does the rest.
+        let kills = vec![kill(0, 10_000, "e1", "a1"), kill(0, 11_000, "e1", "a2"), kill(0, 12_000, "e1", "a3"), kill(0, 13_000, "e1", "a4")];
+        let m = game(kills, ["Blue", "Red", "Red"]);
+        assert!(clutches(&m, "me", true).is_empty());
+        // A kill before the clutch started doesn't count.
+        let kills = vec![kill(0, 9_000, "me", "e5"), kill(0, 10_000, "e1", "a1"), kill(0, 11_000, "e1", "a2"), kill(0, 12_000, "e1", "a3"), kill(0, 13_000, "e1", "a4")];
+        assert!(clutches(&game(kills, ["Blue", "Red", "Red"]), "me", true).is_empty());
+        // One kill and then the spike: not a clutch either.
+        let kills = vec![kill(0, 10_000, "e1", "a1"), kill(0, 11_000, "e1", "a2"), kill(0, 12_000, "e1", "a3"), kill(0, 13_000, "e1", "a4"), kill(0, 20_000, "me", "e1")];
+        assert!(clutches(&game(kills, ["Blue", "Red", "Red"]), "me", true).is_empty());
+    }
+
+    #[test]
+    fn a_2v4_needs_most_of_the_kills_to_be_yours() {
+        let base = || vec![kill(0, 10_000, "e1", "a1"), kill(0, 11_000, "e1", "a2"), kill(0, 11_500, "a4", "e1"), kill(0, 12_000, "e2", "a3")];
+        // You 3, partner 1: yours.
+        let mut k = base();
+        k.extend([kill(0, 20_000, "me", "e2"), kill(0, 21_000, "me", "e3"), kill(0, 22_000, "a4", "e4"), kill(0, 23_000, "me", "e5")]);
+        assert_eq!(clutches(&game(k, ["Blue", "Red", "Red"]), "me", true).len(), 1);
+        // 2 each: theirs as much as yours, so no.
+        let mut k = base();
+        k.extend([kill(0, 20_000, "me", "e2"), kill(0, 21_000, "a4", "e3"), kill(0, 22_000, "a4", "e4"), kill(0, 23_000, "me", "e5")]);
+        assert!(clutches(&game(k, ["Blue", "Red", "Red"]), "me", true).is_empty());
+    }
+
+    #[test]
     fn the_clip_stops_at_the_next_round() {
-        let kills = vec![kill(0, 10_000, "e1", "a1"), kill(0, 11_000, "e1", "a2"), kill(0, 12_000, "e1", "a3"), kill(0, 13_000, "e1", "a4"), kill(0, 97_000, "me", "e1")];
+        let kills = vec![kill(0, 10_000, "e1", "a1"), kill(0, 11_000, "e1", "a2"), kill(0, 12_000, "e1", "a3"), kill(0, 13_000, "e1", "a4"), kill(0, 90_000, "me", "e2"), kill(0, 91_000, "me", "e3"), kill(0, 92_000, "me", "e4"), kill(0, 93_000, "me", "e5"), kill(0, 97_000, "me", "e1")];
         let c = clutches(&game(kills, ["Blue", "Red", "Red"]), "me", true);
         assert_eq!(c[0].end_ms, 100_000);
     }
