@@ -401,6 +401,13 @@ async function channelGame(env: TwitchEnv, userId: string): Promise<string | nul
   }
 }
 
+/** A channel's id, name and picture, or null if there's no such channel. */
+export async function channelInfo(env: TwitchEnv, login: string): Promise<StreamerResult["channel"] | null> {
+  if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) throw new TwitchError("Server is missing its Twitch credentials.");
+  const [u] = await helix<HUser>(env, "users", [["login", login.toLowerCase()]]);
+  return u ? { id: u.id, login: u.login, displayName: u.display_name, avatar: twitchAvatar(u.profile_image_url) } : null;
+}
+
 /**
  * The user says `login` is the channel of player `puuid` in this match
  * ("Played against a streamer it missed?"). Same timing check as above; the

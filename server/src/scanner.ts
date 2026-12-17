@@ -28,8 +28,50 @@ export interface ScannerStream {
   delaySec?: number | null;
   /** The agent their HUD showed, when the scanner could tell: names the player (agents are unique per team). */
   agent?: string;
-  /** Live during the match but no saved VOD: nothing to clip, shown so the user knows. */
+  /** Live during the match but no saved VOD (and not recorded): nothing to clip, shown so the user knows. */
   noVod?: boolean;
+  /** Where the match starts in their VOD (or recording), seconds. */
+  vod?: { id: string; url: string; offsetSec: number };
+  /** They save no VODs, but the VPS recorded their stream: a copy of the match's part. */
+  recording?: { id: string; startMs: number; durationSec: number };
+}
+
+/** A recorded stream as a VOD the app downloads clips from (through this server). */
+export function recordedVod(origin: string, s: ScannerStream): { id: string; url: string; startedAt: string; durationSec: number; offsetSec: number; live: false } | null {
+  const r = s.recording;
+  if (!r || !/^[0-9a-f]{32}$/.test(r.id) || !Number.isFinite(r.startMs) || !Number.isFinite(r.durationSec)) return null;
+  return {
+    id: `rec-${r.id}`,
+    url: `${origin}/api/rec/${r.id}/index.m3u8`,
+    startedAt: new Date(r.startMs).toISOString(),
+    durationSec: r.durationSec,
+    offsetSec: s.vod?.offsetSec ?? 0,
+    live: false,
+  };
+}
+
+/** Starts recording channels seen live in a match without saving VODs, for the next match against them. */
+export async function scannerWatch(env: ScannerEnv, channels: { login: string; userId: string }[]): Promise<void> {
+  if (!env.SCANNER_URL || !env.SCANNER_KEY || !channels.length) return;
+  try {
+    await call(env, "POST", "/watch/add", JSON.stringify({ channels: channels.slice(0, 20) }), 4000);
+  } catch {
+    // Best effort: added again at the next match they're in.
+  }
+}
+
+/** A match recording's playlist or piece, from the VPS. Null for anything else. */
+export async function scannerRecFile(env: ScannerEnv, id: string, file: string): Promise<Response | null> {
+  if (!env.SCANNER_URL || !/^[0-9a-f]{32}$/.test(id) || !/^(index\.m3u8|seg_\d{9,11}\.ts)$/.test(file)) return null;
+  const res = await fetch(`${env.SCANNER_URL.replace(/\/+$/, "")}/rec/${id}/${file}`, { signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) return null;
+  return new Response(res.body, {
+    headers: {
+      "content-type": file.endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp2t",
+      // A match's copy never changes.
+      "cache-control": "public, max-age=86400, immutable",
+    },
+  });
 }
 
 export interface ScannerResult {

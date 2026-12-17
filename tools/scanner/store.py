@@ -37,7 +37,13 @@ CREATE TABLE IF NOT EXISTS links (
 CREATE INDEX IF NOT EXISTS links_login ON links (login);
 -- Channels that asked not to be kept: never saved or returned.
 CREATE TABLE IF NOT EXISTS optout (login TEXT PRIMARY KEY, added_ms INTEGER NOT NULL);
+-- Channels seen live in a CrossPOV user's match without saving VODs: the
+-- recorder keeps their stream while they play VALORANT, so later matches
+-- against them can be clipped. Forgotten after WATCH_DAYS without a match.
+CREATE TABLE IF NOT EXISTS watch (login TEXT PRIMARY KEY, user_id TEXT NOT NULL, added_ms INTEGER NOT NULL, seen_ms INTEGER NOT NULL);
 """
+
+WATCH_DAYS = 30
 
 
 class Store:
@@ -137,10 +143,35 @@ class Store:
         login = login.lower().strip()
         with self.lock, self.connect() as db:
             db.execute("INSERT OR IGNORE INTO optout VALUES (?, ?)", (login, int(time.time() * 1000)))
+            db.execute("DELETE FROM watch WHERE login = ?", (login,))
             return db.execute("DELETE FROM links WHERE login = ?", (login,)).rowcount
+
+    def watch_add(self, login: str, user_id: str, now_ms: int | None = None) -> bool:
+        """Starts (or renews) recording a channel that doesn't save VODs. False if it opted out."""
+        login, now_ms = login.lower().strip(), now_ms or int(time.time() * 1000)
+        if not login or not user_id:
+            return False
+        with self.lock, self.connect() as db:
+            if db.execute("SELECT 1 FROM optout WHERE login = ?", (login,)).fetchone():
+                return False
+            db.execute(
+                "INSERT INTO watch VALUES (?,?,?,?) ON CONFLICT(login) DO UPDATE SET user_id = excluded.user_id, seen_ms = excluded.seen_ms",
+                (login, str(user_id), now_ms, now_ms),
+            )
+            return True
+
+    def watch_list(self, now_ms: int | None = None) -> list[dict]:
+        """Channels to record when live, minus opted-out and long-unseen ones."""
+        cutoff = (now_ms or int(time.time() * 1000)) - WATCH_DAYS * 86_400_000
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT login, user_id FROM watch WHERE seen_ms >= ? AND login NOT IN (SELECT login FROM optout)", (cutoff,)
+            ).fetchall()
+        return [{"login": r[0], "user_id": r[1]} for r in rows]
 
     def stats(self) -> dict:
         with self.connect() as db:
             n, lo, hi, streams = db.execute("SELECT COUNT(*), MIN(taken_ms), MAX(taken_ms), COUNT(DISTINCT login) FROM readings").fetchone()
             accounts, channels = db.execute("SELECT COUNT(*), COUNT(DISTINCT login) FROM links").fetchone()
-        return {"readings": n, "streams": streams, "oldest_ms": lo, "newest_ms": hi, "streamerAccounts": accounts, "streamerChannels": channels}
+            watched = db.execute("SELECT COUNT(*) FROM watch").fetchone()[0]
+        return {"readings": n, "streams": streams, "oldest_ms": lo, "newest_ms": hi, "streamerAccounts": accounts, "streamerChannels": channels, "watched": watched}

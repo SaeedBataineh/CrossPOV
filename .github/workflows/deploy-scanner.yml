@@ -34,7 +34,7 @@ jobs:
       - name: Test the scanner code
         run: |
           pip install -q numpy pillow requests cryptography
-          cd tools/scanner && python -m unittest -v test_matcher test_verify test_api test_scanner test_agents
+          cd tools/scanner && python -m unittest -v test_matcher test_verify test_api test_scanner test_agents test_recorder
 
       - name: Check secrets
         env:
@@ -84,6 +84,7 @@ jobs:
           # Restart with the new code; the watchdog starts them again right away.
           pkill -u "$(id -u)" -f "[s]canner/scanner.py" || true
           pkill -u "$(id -u)" -f "[s]canner/api.py" || true
+          pkill -u "$(id -u)" -f "[s]canner/recorder.py" || true
           sleep 2
           ( crontab -l 2>/dev/null | grep -v "crosspov/run.sh" || true
             echo "*/2 * * * * /opt/crosspov/run.sh"

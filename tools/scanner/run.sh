@@ -16,6 +16,7 @@ start() {
 }
 start scanner
 start api
+start recorder
 
 # Keep logs small: the last ~1 MB of each.
 for f in logs/*.log; do

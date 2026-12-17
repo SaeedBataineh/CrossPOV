@@ -53,6 +53,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "scoreboard_poc"))
 
+import recorder  # noqa: E402
 import requests  # noqa: E402
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 
@@ -249,6 +250,9 @@ class Matcher:
                 # they were there instead of nothing (only on clean readings).
                 if found and (not found.get("noVod") or strong_without_vod(c)):
                     streams.append(found)
+                    if found.get("noVod") or found.get("recording"):
+                        # Record them from now on, so the next match against them can be clipped.
+                        self.store.watch_add(found["login"], found.get("userId", ""))
             result = {"status": "done", "streams": streams, "candidates": len(candidates)}
         except Exception as e:  # keep the service up; the server just gets no matches
             result = {"status": "done", "streams": [], "error": str(e)[:200]}
@@ -284,12 +288,22 @@ def twitch_vod_checker(client_id: str, secret: str, ytdlp: str):
     def check(login, user_id, start, rounds, teams, team, events=(), lineup=None):
         auth()
         found = vod_for(user_id, start)
+        recording = None
         if found is None:
-            return {"login": login, "userId": user_id, "displayName": login, "team": team, "noVod": True}
-        if not found:
+            # No VOD: our own recording of their stream, if they were on the watch list.
+            starts = [r.start_ms for r in rounds if r.start_ms is not None]
+            end = start + (max(starts) if starts else 0) + 180_000
+            recording = recorder.freeze(login, start, end)
+            if not recording:
+                return {"login": login, "userId": user_id, "displayName": login, "team": team, "noVod": True}
+            offset = (start - recording["startMs"]) / 1000
+            playlist = f"http://127.0.0.1:{os.environ.get('SCANNER_PORT', '8787')}/rec/{recording['id']}/index.m3u8"
+            v = {"id": f"rec-{recording['id']}", "url": f"rec:{recording['id']}"}
+        elif not found:
             return None
-        v, offset = found
-        playlist = playlist_url(v["url"], ytdlp)
+        else:
+            v, offset = found
+            playlist = playlist_url(v["url"], ytdlp)
         if not playlist:
             return None
         frames = VodFrames(playlist, ffmpeg)  # shared by both steps: chunks already read are free
@@ -310,6 +324,7 @@ def twitch_vod_checker(client_id: str, secret: str, ytdlp: str):
             "vod": {"id": v["id"], "url": v["url"], "offsetSec": round(offset)},
             "checked": verdict.checked,
             **({"agent": agent} if agent else {}),
+            **({"recording": recording} if recording else {}),
         }
 
     def examine(login, start, rounds, teams, team, events=(), mode="check"):
@@ -435,6 +450,20 @@ def make_handler(key: bytes, matcher: Matcher, store: Store):
             return False
 
         def do_GET(self):
+            # A match's recording copy: public stream content behind an unguessable id,
+            # fetched by the CrossPOV server for the app. No signature.
+            parts = self.path.split("/")
+            if len(parts) == 4 and parts[1] == "rec":
+                path = recorder.served_file(parts[2], parts[3])
+                if not path:
+                    return self._send(404, {"error": "not found"})
+                data = open(path, "rb").read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.apple.mpegurl" if path.endswith(".m3u8") else "video/mp2t")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if not self._authed(b""):
                 return
             if self.path == "/health":
@@ -448,7 +477,7 @@ def make_handler(key: bytes, matcher: Matcher, store: Store):
             body = self.rfile.read(length)
             if not self._authed(body):
                 return
-            if self.path not in ("/match", "/verify", "/links/lookup", "/links/save", "/links/forget"):
+            if self.path not in ("/match", "/verify", "/links/lookup", "/links/save", "/links/forget", "/watch/add"):
                 return self._send(404, {"error": "not found"})
             try:
                 data = json.loads(unseal(key, body, request_aad(self.headers["X-CrossPOV-Time"], "POST", self.path)))
@@ -456,6 +485,9 @@ def make_handler(key: bytes, matcher: Matcher, store: Store):
                     return self._send(200, {"links": store.links_for(list(data.get("puuids") or []))})
                 if self.path == "/links/save":
                     return self._send(200, {"saved": store.save_links(list(data.get("links") or []))})
+                if self.path == "/watch/add":
+                    added = [w for w in list(data.get("channels") or [])[:20] if store.watch_add(str(w.get("login", "")), str(w.get("userId", "")))]
+                    return self._send(200, {"watched": len(added)})
                 if self.path == "/links/forget":
                     return self._send(200, {"removed": store.forget_links(list(data.get("links") or []))})
                 self._send(200, matcher.request(data) if self.path == "/match" else matcher.verify_request(data))

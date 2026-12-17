@@ -391,6 +391,17 @@ pub fn is_twitch_vod_url(url: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// A match recording the CrossPOV server made of a streamer who saves no
+/// VODs: `<server>/api/rec/<32 hex>/index.m3u8`, on the server the app uses.
+pub fn is_recording_url(url: &str, server_url: &str) -> bool {
+    let base = format!("{}/api/rec/", server_url.trim_end_matches('/'));
+    base.starts_with("https://")
+        && url
+            .strip_prefix(&base)
+            .and_then(|rest| rest.strip_suffix("/index.m3u8"))
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
 /// A channel name or match id made safe for a file name: letters, digits and _ only.
 pub fn file_safe(s: &str, max: usize) -> String {
     let out: String = s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(max).collect();
@@ -1156,7 +1167,8 @@ impl StreamerWorker {
                 waiting = true; // VOD hasn't caught up yet (still live / processing).
                 continue;
             }
-            if !is_twitch_vod_url(&vod.url) {
+            let recording = is_recording_url(&vod.url, &s.server_url);
+            if !is_twitch_vod_url(&vod.url) && !recording {
                 let mut st = lock();
                 st.players[i].status = StreamerStatus::Failed;
                 st.players[i].message = Some("The server sent an unexpected video link, so nothing was downloaded.".into());
@@ -1166,7 +1178,8 @@ impl StreamerWorker {
             let short = file_safe(&m.id, 8);
             let stem = out_dir.join(format!("{}_R{}_{}_{}", file_safe(&p.channel.login, 40), w.round + 1, w.clutch.as_deref().unwrap_or(w.moment.slug()), short));
             let clip_path = stem.with_extension("mp4");
-            let playlist = fast_playlist.get_or_insert_with(|| fastvod::playlist_url(ytdlp, &vod.url, ytdlp_format(s.download_quality)));
+            // A recording is already a chunk playlist: no yt-dlp needed to find one.
+            let playlist = fast_playlist.get_or_insert_with(|| if recording { Ok(vod.url.clone()) } else { fastvod::playlist_url(ytdlp, &vod.url, ytdlp_format(s.download_quality)) });
             let slow = || download(ytdlp, ff, ytdlp_args(&vod.url, from, to, s.download_quality, ff, &stem));
             let result = match playlist {
                 // The fast way; if a chunk or the cut fails, the slower way, one chunk at a time.
@@ -1519,6 +1532,13 @@ mod tests {
     #[test]
     fn only_twitch_vod_links_and_safe_file_names() {
         assert!(is_twitch_vod_url("https://www.twitch.tv/videos/2290000000"));
+        let rec = "https://crosspov.com/api/rec/0123456789abcdef0123456789abcdef/index.m3u8";
+        assert!(is_recording_url(rec, "https://crosspov.com"));
+        assert!(is_recording_url(rec, "https://crosspov.com/"));
+        assert!(!is_recording_url(rec, "https://other.example"), "only from the app's own server");
+        assert!(!is_recording_url("https://crosspov.com/api/rec/../../x/index.m3u8", "https://crosspov.com"));
+        assert!(!is_recording_url("http://crosspov.com/api/rec/0123456789abcdef0123456789abcdef/index.m3u8", "http://crosspov.com"), "https only");
+        assert!(!is_twitch_vod_url(rec), "not a Twitch link");
         for bad in ["--exec calc", "https://evil.example/videos/1", "https://www.twitch.tv/videos/1?x=--exec", "https://www.twitch.tv/videos/", "file:///c/x"] {
             assert!(!is_twitch_vod_url(bad), "{bad}");
         }
