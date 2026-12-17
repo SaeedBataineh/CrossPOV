@@ -34,7 +34,7 @@ pub struct Profile {
     pub buffer_seconds: u32,
     /// "mp4" or "mkv".
     pub format: &'static str,
-    /// The mic on its own track (track 2).
+    /// A second track with everything but the mic (track 2).
     pub separate_tracks: bool,
     /// Where saved replays go before CrossPOV moves them.
     pub replay_dir: PathBuf,
@@ -81,7 +81,7 @@ pub struct Capture {
     pub mic: Option<f32>,
     pub mic_device: String,
     pub denoise_mic: bool,
-    /// The mic on track 2, everything else on track 1.
+    /// Track 1 has everything; track 2 the same without the mic.
     pub separate_tracks: bool,
 }
 

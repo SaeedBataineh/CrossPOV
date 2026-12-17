@@ -143,7 +143,42 @@ pub struct AudioApp {
     pub exe: String,
 }
 
-/// Apps with an audio session right now, minus the game and system sounds.
+/// Programs that make sound but aren't apps anyone wants in a clip:
+/// CrossPOV itself (its beep, its window's web view, its recorder and
+/// FFmpeg), WebView2 (the web view inside CrossPOV and many other apps) and
+/// Windows' own helpers.
+fn is_helper(exe: &str) -> bool {
+    const HELPERS: &[&str] = &[
+        "msedgewebview2.exe",
+        "ffmpeg.exe",
+        "audiodg.exe",
+        "svchost.exe",
+        "explorer.exe",
+        "dwm.exe",
+        "csrss.exe",
+        "runtimebroker.exe",
+        "applicationframehost.exe",
+        "shellexperiencehost.exe",
+        "startmenuexperiencehost.exe",
+        "searchhost.exe",
+        "searchapp.exe",
+        "textinputhost.exe",
+        "systemsettings.exe",
+        "lockapp.exe",
+        "sndvol.exe",
+        "nvcontainer.exe",
+        "nvidia overlay.exe",
+        "nvidia share.exe",
+        "gamebar.exe",
+        "gamebarftserver.exe",
+        "xboxgamebarwidgets.exe",
+    ];
+    let e = exe.to_lowercase();
+    let me = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    e.starts_with("crosspov") || me.as_deref() == Some(e.as_str()) || HELPERS.contains(&e.as_str())
+}
+
+/// Apps with an audio session right now, minus the game, CrossPOV and system sounds.
 pub fn audio_apps() -> Vec<AudioApp> {
     #[cfg(windows)]
     let pids = crate::win_audio::audio_session_pids();
@@ -155,7 +190,7 @@ pub fn audio_apps() -> Vec<AudioApp> {
     let mut names: Vec<String> = procs
         .names(&pids)
         .into_values()
-        .filter(|n| n.to_lowercase() != game && !n.eq_ignore_ascii_case("audiodg.exe"))
+        .filter(|n| n.to_lowercase() != game && !is_helper(n))
         .collect();
     names.sort_by_key(|n| n.to_lowercase());
     names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
@@ -165,6 +200,16 @@ pub fn audio_apps() -> Vec<AudioApp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hides_crosspov_and_helpers_from_the_apps_list() {
+        for exe in ["CrossPOV.exe", "crosspov-recorder.exe", "msedgewebview2.exe", "ffmpeg.exe", "audiodg.exe", "ShellExperienceHost.exe"] {
+            assert!(is_helper(exe), "{exe}");
+        }
+        for exe in ["Discord.exe", "Spotify.exe", "chrome.exe", "TeamSpeak.exe"] {
+            assert!(!is_helper(exe), "{exe}");
+        }
+    }
 
     #[test]
     fn finds_this_test_process_as_a_root() {
