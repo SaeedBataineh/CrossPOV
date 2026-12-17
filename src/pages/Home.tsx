@@ -53,6 +53,17 @@ function Suggestion({ match, riotId, s, onAdded }: { match: MatchSummary; riotId
     }
   }
 
+  if (s.noVod) {
+    return (
+      <div className="soft-row">
+        <span className="grow">
+          <b><a href={`https://www.twitch.tv/${s.login}`} target="_blank" rel="noreferrer">{s.displayName || s.login}</a></b>{" "}
+          <span className="muted">was live on {side}, but doesn't save their streams, so there's nothing to clip from this match. CrossPOV records them from now on, so your next match against them gets clips.</span>
+        </span>
+      </div>
+    );
+  }
+
   return (
     <div className="soft-row">
       <span className="grow">

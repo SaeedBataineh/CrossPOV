@@ -82,6 +82,27 @@ class ApiTest(unittest.TestCase):
             time.sleep(0.02)
         self.assertEqual([(p.agent, p.deaths_ms) for p in self.lineups[0]], [("Jett", [90_000]), ("Sage", [])], "only the streamer's team")
 
+    def test_a_clean_find_without_a_vod_is_still_reported(self):
+        def no_vod(login, user_id, start, rounds, teams, team, events=(), lineup=None):
+            return {"login": login, "userId": user_id, "displayName": login, "team": team, "noVod": True}
+
+        m = Matcher(self.store, no_vod)
+        m.request(MATCH)
+        for _ in range(100):
+            res = m.request(MATCH)
+            if res["status"] == "done":
+                break
+            time.sleep(0.02)
+        self.assertEqual([(s["login"], s.get("noVod")) for s in res["streams"]], [("streamer", True)])
+
+    def test_a_weak_find_without_a_vod_is_dropped(self):
+        from api import strong_without_vod
+        from matcher import Hit
+
+        self.assertTrue(strong_without_vod(Hit("a", "Red", 4, 3, 0)))
+        self.assertFalse(strong_without_vod(Hit("a", "Red", 3, 3, 0)), "the bare minimum isn't enough without a VOD")
+        self.assertFalse(strong_without_vod(Hit("a", "Red", 6, 4, 1)), "nothing may contradict it")
+
     def test_http_server(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(KEY, self.matcher, self.store))
         threading.Thread(target=server.serve_forever, daemon=True).start()

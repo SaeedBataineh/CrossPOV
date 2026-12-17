@@ -683,3 +683,67 @@ test("a scanner find whose HUD showed their agent becomes that player's streamer
   assert.deepEqual(unknown.body.streamers, []);
   assert.deepEqual(unknown.body.suggested.map((s) => s.login), ["hiddenstreamer"], "agent unclear: the user picks, as before");
 });
+
+test("a streamer who saves no VODs is clipped from the VPS recording", async () => {
+  const start = Date.parse("2026-11-24T19:00:00.000Z");
+  const REC = "0123456789abcdef0123456789abcdef";
+  const match: HMatch = {
+    ...SAMPLE,
+    players: [
+      ...SAMPLE.players!,
+      { puuid: "hid", name: "Hidden Name", tag: "0000", team_id: "Red", agent: { name: "Chamber" }, stats: { kills: 1, deaths: 1, assists: 1 } },
+    ],
+    rounds: [0, 1, 2, 3, 4].map((id) => ({ id, winning_team: id % 2 ? "Red" : "Blue" })),
+    kills: [0, 1, 2, 3, 4].map((r) => ({ round: r, time_in_match_in_ms: r * 100_000 + 60_000, time_in_round_in_ms: 55_000, killer: { puuid: "me" }, victim: { puuid: "hid" }, weapon: { name: "Vandal" } })),
+  };
+  const env = {
+    HENRIK_API_KEY: "test-key",
+    HENRIK_BASE: "https://upstream.test",
+    TWITCH_CLIENT_ID: "cid",
+    TWITCH_CLIENT_SECRET: "secret",
+    TWITCH_API_BASE: "https://api.test",
+    TWITCH_AUTH_BASE: "https://id.test",
+    TWITCH_GQL_BASE: "https://gql.test",
+    SCANNER_URL: "http://vps.test:8787",
+    SCANNER_KEY: SKEY,
+  };
+  const scanner: Record<string, Record<string, unknown>> = {};
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const reply = (data: unknown) => Response.json({ data });
+    if (url.host === "upstream.test") return Response.json({ data: { ...match, metadata: { ...match.metadata, match_id: "0b6d5e1f-1a2b-4c3d-8e9f-0123456789a3" } } });
+    if (url.host === "vps.test:8787") {
+      if (url.pathname.startsWith("/rec/")) return new Response(url.pathname === `/rec/${REC}/index.m3u8` ? "#EXTM3U\n" : "nope", { status: url.pathname === `/rec/${REC}/index.m3u8` ? 200 : 404 });
+      scanner[url.pathname] = await openedRequest(init, url.pathname);
+      if (url.pathname === "/links/lookup") return sealedAnswer(init, { links: [] });
+      if (url.pathname === "/match")
+        return sealedAnswer(init, { status: "done", streams: [{ login: "c1zot", userId: "9", team: "Red", delaySec: 50, agent: "Chamber", vod: { id: `rec-${REC}`, url: `rec:${REC}`, offsetSec: 120 }, recording: { id: REC, startMs: start - 120_000, durationSec: 2400 } }] });
+      return sealedAnswer(init, { saved: 1 });
+    }
+    if (url.host === "id.test") return Response.json({ access_token: "tok", expires_in: 3600 });
+    if (url.pathname === "/helix/users") return reply(url.searchParams.getAll("login").includes("c1zot") ? [{ id: "9", login: "c1zot", display_name: "c1zot" }] : []);
+    throw new Error("unexpected " + url);
+  }) as typeof fetch;
+  try {
+    const res = await handleApi(new Request(`https://crosspov.test/api/match/eu/0b6d5e1f-1a2b-4c3d-8e9f-0123456789a3/streamers?me=me`), env);
+    const body = (await res.json()) as { streamers: { puuid: string; vod: { url: string; offsetSec: number; durationSec: number; live: boolean }; verify: { verdict: string } }[]; suggested: unknown[] };
+    assert.equal(body.streamers.length, 1);
+    assert.equal(body.streamers[0].puuid, "hid");
+    assert.deepEqual(
+      { url: body.streamers[0].vod.url, offset: body.streamers[0].vod.offsetSec, length: body.streamers[0].vod.durationSec, live: body.streamers[0].vod.live },
+      { url: `https://crosspov.test/api/rec/${REC}/index.m3u8`, offset: 120, length: 2400, live: false },
+    );
+    assert.equal(body.streamers[0].verify.verdict, "match");
+    assert.deepEqual(body.suggested, []);
+
+    const pl = await handleApi(new Request(`https://crosspov.test/api/rec/${REC}/index.m3u8`), env);
+    assert.equal(pl.status, 200);
+    assert.equal(await pl.text(), "#EXTM3U\n");
+    assert.match(pl.headers.get("cache-control") ?? "", /immutable/);
+    assert.equal((await handleApi(new Request(`https://crosspov.test/api/rec/${REC}/meta.json`), env)).status, 404, "only playlists and pieces");
+    assert.equal((await handleApi(new Request(`https://crosspov.test/api/rec/not-an-id/index.m3u8`), env)).status, 404);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

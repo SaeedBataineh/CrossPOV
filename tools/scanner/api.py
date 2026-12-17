@@ -53,6 +53,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "scoreboard_poc"))
 
+import recorder  # noqa: E402
 import requests  # noqa: E402
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 
@@ -64,6 +65,14 @@ MAX_BODY = 128 * 1024
 MAX_JOBS = 24
 MAX_SKEW_S = 300
 MAX_CANDIDATES = 6
+# A candidate whose channel saves no VOD can't be confirmed from one, so its
+# preview readings alone must be clean: this many agreeing, none against.
+NO_VOD_MIN_AGREE = 4
+NO_VOD_MIN_DISTINCT = 2
+
+
+def strong_without_vod(c) -> bool:
+    return c.agree >= NO_VOD_MIN_AGREE and c.distinct >= NO_VOD_MIN_DISTINCT and c.disagree == 0
 RESULT_TTL_S = 6 * 3600
 # A match's last previews are taken up to PREVIEW_AGE_MS + MAX_DELAY_MS after
 # it ends, and a sweep takes a few minutes to store them. Looking earlier
@@ -237,8 +246,13 @@ class Matcher:
             streams = []
             for c in candidates:
                 found = self.verify_stream(c.login, user_ids.get(c.login, ""), start, rounds, teams, c.team, events, (lineup or {}).get(c.team))
-                if found:
+                # Live without a saved VOD: nothing to clip, but the user hears
+                # they were there instead of nothing (only on clean readings).
+                if found and (not found.get("noVod") or strong_without_vod(c)):
                     streams.append(found)
+                    if found.get("noVod") or found.get("recording"):
+                        # Record them from now on, so the next match against them can be clipped.
+                        self.store.watch_add(found["login"], found.get("userId", ""))
             result = {"status": "done", "streams": streams, "candidates": len(candidates)}
         except Exception as e:  # keep the service up; the server just gets no matches
             result = {"status": "done", "streams": [], "error": str(e)[:200]}
@@ -264,7 +278,7 @@ def twitch_vod_checker(client_id: str, secret: str, ytdlp: str):
         """(VOD info, seconds into it where the match starts), or None."""
         r = session.get("https://api.twitch.tv/helix/videos", params={"user_id": user_id, "type": "archive", "first": 10}, timeout=20)
         if not r.ok:
-            return None
+            return False  # couldn't ask: not the same as "no VOD"
         for v in r.json().get("data", []):
             offset = (start - _iso_ms(v["created_at"])) / 1000
             if 0 <= offset <= _duration_s(v["duration"]):
@@ -274,10 +288,22 @@ def twitch_vod_checker(client_id: str, secret: str, ytdlp: str):
     def check(login, user_id, start, rounds, teams, team, events=(), lineup=None):
         auth()
         found = vod_for(user_id, start)
-        if not found:
+        recording = None
+        if found is None:
+            # No VOD: our own recording of their stream, if they were on the watch list.
+            starts = [r.start_ms for r in rounds if r.start_ms is not None]
+            end = start + (max(starts) if starts else 0) + 180_000
+            recording = recorder.freeze(login, start, end)
+            if not recording:
+                return {"login": login, "userId": user_id, "displayName": login, "team": team, "noVod": True}
+            offset = (start - recording["startMs"]) / 1000
+            playlist = f"http://127.0.0.1:{os.environ.get('SCANNER_PORT', '8787')}/rec/{recording['id']}/index.m3u8"
+            v = {"id": f"rec-{recording['id']}", "url": f"rec:{recording['id']}"}
+        elif not found:
             return None
-        v, offset = found
-        playlist = playlist_url(v["url"], ytdlp)
+        else:
+            v, offset = found
+            playlist = playlist_url(v["url"], ytdlp)
         if not playlist:
             return None
         frames = VodFrames(playlist, ffmpeg)  # shared by both steps: chunks already read are free
@@ -298,6 +324,7 @@ def twitch_vod_checker(client_id: str, secret: str, ytdlp: str):
             "vod": {"id": v["id"], "url": v["url"], "offsetSec": round(offset)},
             "checked": verdict.checked,
             **({"agent": agent} if agent else {}),
+            **({"recording": recording} if recording else {}),
         }
 
     def examine(login, start, rounds, teams, team, events=(), mode="check"):
@@ -423,6 +450,20 @@ def make_handler(key: bytes, matcher: Matcher, store: Store):
             return False
 
         def do_GET(self):
+            # A match's recording copy: public stream content behind an unguessable id,
+            # fetched by the CrossPOV server for the app. No signature.
+            parts = self.path.split("/")
+            if len(parts) == 4 and parts[1] == "rec":
+                path = recorder.served_file(parts[2], parts[3])
+                if not path:
+                    return self._send(404, {"error": "not found"})
+                data = open(path, "rb").read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.apple.mpegurl" if path.endswith(".m3u8") else "video/mp2t")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if not self._authed(b""):
                 return
             if self.path == "/health":
@@ -436,7 +477,7 @@ def make_handler(key: bytes, matcher: Matcher, store: Store):
             body = self.rfile.read(length)
             if not self._authed(body):
                 return
-            if self.path not in ("/match", "/verify", "/links/lookup", "/links/save", "/links/forget"):
+            if self.path not in ("/match", "/verify", "/links/lookup", "/links/save", "/links/forget", "/watch/add"):
                 return self._send(404, {"error": "not found"})
             try:
                 data = json.loads(unseal(key, body, request_aad(self.headers["X-CrossPOV-Time"], "POST", self.path)))
@@ -444,6 +485,9 @@ def make_handler(key: bytes, matcher: Matcher, store: Store):
                     return self._send(200, {"links": store.links_for(list(data.get("puuids") or []))})
                 if self.path == "/links/save":
                     return self._send(200, {"saved": store.save_links(list(data.get("links") or []))})
+                if self.path == "/watch/add":
+                    added = [w for w in list(data.get("channels") or [])[:20] if store.watch_add(str(w.get("login", "")), str(w.get("userId", "")))]
+                    return self._send(200, {"watched": len(added)})
                 if self.path == "/links/forget":
                     return self._send(200, {"removed": store.forget_links(list(data.get("links") or []))})
                 self._send(200, matcher.request(data) if self.path == "/match" else matcher.verify_request(data))

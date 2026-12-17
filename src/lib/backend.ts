@@ -403,6 +403,8 @@ export interface SuggestedStreamer {
   team: string;
   /** Their measured broadcast delay, used to place clips. */
   delaySec?: number | null;
+  /** Live during the match but they don't save VODs: nothing to clip. */
+  noVod?: boolean;
 }
 
 export interface MatchStreamers {

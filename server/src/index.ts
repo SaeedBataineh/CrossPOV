@@ -12,9 +12,9 @@
 // upstream once, which keeps us inside the free rate limit.
 
 import { fromHenrikV4, isSkippedMatch, isSkippedMode, type HMatch, type MatchSummary } from "./match.ts";
-import { playerForStream, scannerForgetLinks, scannerHealth, scannerLinks, scannerSaveLinks, scannerStreams, scannerVerify, type ScannerEnv, type VerifyResult } from "./scanner.ts";
+import { playerForStream, recordedVod, scannerRecFile, scannerWatch, scannerForgetLinks, scannerHealth, scannerLinks, scannerSaveLinks, scannerStreams, scannerVerify, type ScannerEnv, type ScannerStream, type VerifyResult } from "./scanner.ts";
 import { clientVersion, LATEST_JSON, outdated, parseLatest, type Latest } from "./appVersion.ts";
-import { checkChannel, findStreamers, isMainAccount, twitchAvatar, TwitchError, type StreamerResult, type TwitchEnv, type WrongGame } from "./twitch.ts";
+import { channelInfo, checkChannel, findStreamers, isMainAccount, twitchAvatar, TwitchError, type StreamerResult, type TwitchEnv, type WrongGame } from "./twitch.ts";
 
 /** A Workers Rate Limiting binding (wrangler.jsonc "ratelimits"). */
 interface RateLimit {
@@ -271,7 +271,9 @@ async function streamers(region: string, id: string, url: URL, env: Env, ctx?: E
       // was in this match belongs to someone else with that name: forget it.
       const wrong = wrongGame.filter((w) => w.verdict === "other" && known.get(w.puuid)?.source === "name" && known.get(w.puuid)?.login === w.login);
       const forget = scannerForgetLinks(env, wrong.map((w) => ({ puuid: w.puuid, login: w.login })));
-      const writes = Promise.all([save, forget]);
+      // Live under their name but saving no VODs: record them from now on.
+      const watch = scannerWatch(env, found.filter((s) => !s.vod).map((s) => ({ login: s.channel.login.toLowerCase(), userId: s.channel.id })));
+      const writes = Promise.all([save, forget, watch]);
       if (ctx) ctx.waitUntil(writes);
       else await writes;
       return { matchId: match.id, checkedAt: new Date().toISOString(), streamers: found };
@@ -292,8 +294,8 @@ async function streamers(region: string, id: string, url: URL, env: Env, ctx?: E
   const suggested: typeof scan.streams = [];
   for (const s of scan.streams) {
     if (known.has(s.login.toLowerCase())) continue;
-    const puuid = playerForStream(match, s);
-    const hit = puuid && !foundPlayers.has(puuid) ? await scannerPick(env, match, puuid, s.login, ttl, ctx) : null;
+    const puuid = s.noVod ? null : playerForStream(match, s);
+    const hit = puuid && !foundPlayers.has(puuid) ? await scannerPick(env, match, puuid, s, url.origin, ttl, ctx) : null;
     if (!hit) {
       suggested.push(s);
       continue;
@@ -337,17 +339,26 @@ async function streamers(region: string, id: string, url: URL, env: Env, ctx?: E
  * saved, so their later matches are found by account at once. Null if
  * Twitch doesn't show them live or with a VOD for it.
  */
-async function scannerPick(env: Env, match: MatchSummary, puuid: string, login: string, ttl: number, ctx?: ExecutionContext): Promise<StreamerResult | null> {
+async function scannerPick(env: Env, match: MatchSummary, puuid: string, s: ScannerStream, origin: string, ttl: number, ctx?: ExecutionContext): Promise<StreamerResult | null> {
+  const login = s.login;
   return cachedData(`scanpick/${match.id.toLowerCase()}/${login.toLowerCase()}`, ttl, ctx, async () => {
+    const player = match.players.find((p) => p.puuid === puuid);
+    if (!player) return null;
     let hit: StreamerResult | undefined;
     try {
-      [hit] = await checkChannel(env, match, puuid, login.toLowerCase());
+      const recorded = recordedVod(origin, s);
+      if (recorded) {
+        // No Twitch VOD: our recording of their stream stands in for it.
+        const channel = await channelInfo(env, login);
+        hit = channel ? { puuid, name: player.name, tag: player.tag, channel, vod: recorded, liveGame: null } : undefined;
+      } else {
+        [hit] = await checkChannel(env, match, puuid, login.toLowerCase());
+      }
     } catch (err) {
       if (err instanceof TwitchError) return null;
       throw err;
     }
-    const player = match.players.find((p) => p.puuid === puuid);
-    if (!hit || !player) return null;
+    if (!hit) return null;
     const save = scannerSaveLinks(env, [{
       puuid,
       login: hit.channel.login.toLowerCase(),
@@ -368,14 +379,37 @@ async function channel(region: string, id: string, url: URL, env: Env, ctx?: Exe
   if (!/^[\w-]{1,100}$/.test(puuid)) throw new HttpError(400, "Bad player id.");
   const match = await loadMatch(region, id, env, ctx);
   try {
-    const found = await checkChannel(env, match, puuid, login);
+    let found = await checkChannel(env, match, puuid, login);
+    const team = match.players.find((p) => p.puuid === puuid)?.team;
+    const player = match.players.find((p) => p.puuid === puuid);
+    // No Twitch VOD: our recording of their stream, if the VPS made one for this match.
+    const recorded = found[0]?.vod ? undefined : (await scannerStreams(env, match)).streams.find((s) => s.login.toLowerCase() === login && s.recording);
+    const recVod = recorded ? recordedVod(url.origin, recorded) : null;
+    if (recorded && recVod && team && player) {
+      const channel = found[0]?.channel ?? (await channelInfo(env, login));
+      if (channel) {
+        found = [{ puuid, name: player.name, tag: player.tag, channel, vod: recVod, liveGame: found[0]?.liveGame ?? null }];
+        // The recording already showed this match's scoreboard, from the streamer's team.
+        const verify: VerifyResult = recorded.team === team ? { verdict: "match", delaySec: recorded.delaySec ?? null } : { verdict: "otherTeam" };
+        if (verify.verdict === "match") {
+          const save = scannerSaveLinks(env, [{ puuid, login, userId: channel.id, kind: isMainAccount(player.name, login) ? "main" : "smurf", source: "submitted" }]);
+          if (ctx) ctx.waitUntil(save);
+          else await save;
+        }
+        return json({ matchId: match.id, checkedAt: new Date().toISOString(), streamers: found, verify });
+      }
+    }
+    if (found[0] && !found[0].vod) {
+      // Live without saving VODs: record them from now on, for the next match against them.
+      const watch = scannerWatch(env, [{ login, userId: found[0].channel.id }]);
+      if (ctx) ctx.waitUntil(watch);
+      else await watch;
+    }
     // They were live; the scanner checks their VOD really shows this match
     // (a channel linked to the wrong player, or someone else's stream, would
     // otherwise give clips of a different game). Takes a minute: "pending".
-    const team = match.players.find((p) => p.puuid === puuid)?.team;
     const verify = found.length && team ? await scannerVerify(env, match, login, team) : { verdict: "unknown" as const };
     // Their VOD showed this match: remember this account is theirs (a smurf unless the name matches).
-    const player = match.players.find((p) => p.puuid === puuid);
     if (verify.verdict === "match" && found[0] && player) {
       const save = scannerSaveLinks(env, [{
         puuid,
@@ -476,6 +510,9 @@ export async function handleApi(request: Request, env: Env, ctx?: ExecutionConte
   const url = new URL(request.url);
   // Streamers' pictures load many at once and are cached: not rate limited.
   if (url.pathname === "/api/avatar") return avatar(url);
+  // A match's recording of a streamer who saves no VODs (the app cuts clips from it).
+  const rec = /^\/api\/rec\/([0-9a-f]{32})\/([\w.]+)$/.exec(url.pathname);
+  if (rec) return (await scannerRecFile(env, rec[1], rec[2])) ?? json({ error: "Not found." }, 404);
   const ip = request.headers.get("cf-connecting-ip");
   if (ip && url.pathname !== "/api/health" && (await overLimit(env, ip, url.pathname))) {
     return json({ error: "Too many requests. Wait a minute and try again." }, 429);
