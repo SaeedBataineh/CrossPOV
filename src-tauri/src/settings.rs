@@ -144,6 +144,12 @@ pub struct Settings {
     pub encoder: Encoder,
     pub format: Container,
     pub codec: Codec,
+    /// The video format was picked: by you in Settings, or once by CrossPOV
+    /// when it moved this PC to H.265 (1.1.0). Until then the app switches
+    /// to H.265 wherever this PC records and plays it.
+    pub codec_chosen: bool,
+    /// CrossPOV's own player can play H.265 on this PC (the app window checks).
+    pub h265_plays: bool,
     /// Saved as "captureMode": 0.4.6 saved "capture": "window" as everyone's
     /// default, which was choppy; that old value is ignored.
     #[serde(rename = "captureMode")]
@@ -221,6 +227,8 @@ impl Default for Settings {
             encoder: Encoder::Auto,
             format: Container::Mp4,
             codec: Codec::H264,
+            codec_chosen: false,
+            h265_plays: false,
             capture: Capture::Screen,
             record_fullscreen: true,
             custom_games: Vec::new(),

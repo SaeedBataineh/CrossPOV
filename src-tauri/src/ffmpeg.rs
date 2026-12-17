@@ -138,9 +138,20 @@ impl VideoEncoder {
 
 /// Tries a one-frame encode to see whether this machine's GPU supports an encoder.
 fn encoder_works(ffmpeg: &Path, enc: VideoEncoder) -> bool {
+    test_encode(ffmpeg, enc, enc.codec())
+}
+
+/// Whether `enc` can record H.265 on this PC (a test encode, like
+/// `encoder_works`). Never on the CPU: x265 is far too slow while gaming, so
+/// the recorder uses x264 there whatever the setting.
+pub fn hevc_works(ffmpeg: &Path, enc: VideoEncoder) -> bool {
+    enc != VideoEncoder::Cpu && test_encode(ffmpeg, enc, enc.hevc_codec())
+}
+
+fn test_encode(ffmpeg: &Path, enc: VideoEncoder, codec: &str) -> bool {
     Command::new(ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=640x360:r=30", "-frames:v", "3"])
-        .args(["-pix_fmt", "nv12", "-c:v", enc.codec()])
+        .args(["-pix_fmt", "nv12", "-c:v", codec])
         .args(enc.probe_args())
         .args(["-f", "null", "-"])
         .stdin(Stdio::null())
@@ -175,6 +186,12 @@ pub fn resolve_encoder(choice: Encoder, detected: VideoEncoder) -> VideoEncoder 
 const H265_FACTOR: f64 = 0.6;
 
 pub fn bitrate_kbps(s: &Settings) -> u32 {
+    bitrate_kbps_as(s, s.codec == crate::settings::Codec::H265)
+}
+
+/// The same, for the format actually recorded (`hevc`: H.265), which is
+/// H.264 where the graphics card can't record H.265 whatever the setting.
+pub fn bitrate_kbps_as(s: &Settings, hevc: bool) -> u32 {
     if s.bitrate_mbps > 0 {
         return s.bitrate_mbps * 1000;
     }
@@ -193,7 +210,7 @@ pub fn bitrate_kbps(s: &Settings) -> u32 {
     let fps = (f64::from(s.fps) / 60.0).sqrt().max(0.6);
     // H.265 looks the same as H.264 at about 60% of the bitrate: as much
     // picture for less disk, memory (the replay buffer) and clip size.
-    let codec = if s.codec == crate::settings::Codec::H265 { H265_FACTOR } else { 1.0 };
+    let codec = if hevc { H265_FACTOR } else { 1.0 };
     (base * res * fps * codec * 1000.0).round() as u32
 }
 
@@ -285,6 +302,12 @@ mod tests {
         let h265 = Settings { codec: crate::settings::Codec::H265, ..h264.clone() };
         assert_eq!(bitrate_kbps(&h264), 70_711);
         assert_eq!(bitrate_kbps(&h265), 42_426);
-        assert_eq!(bitrate_kbps(&Settings { bitrate_mbps: 50, ..h265 }), 50_000, "a picked bitrate is still used as is");
+        assert_eq!(bitrate_kbps(&Settings { bitrate_mbps: 50, ..h265.clone() }), 50_000, "a picked bitrate is still used as is");
+        assert_eq!(bitrate_kbps_as(&h265, false), 70_711, "recorded as H.264 (the card can't do H.265): H.264's bitrate");
+    }
+
+    #[test]
+    fn the_cpu_never_records_h265() {
+        assert!(!hevc_works(Path::new("no-ffmpeg-here"), VideoEncoder::Cpu));
     }
 }

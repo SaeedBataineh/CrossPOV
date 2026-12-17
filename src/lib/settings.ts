@@ -46,6 +46,10 @@ export interface Settings {
   encoder: Encoder;
   format: Container;
   codec: "h264" | "h265";
+  /** The video format was picked (in Settings, or once by the app when it moved this PC to H.265). Until then the app switches to H.265 wherever this PC records and plays it. */
+  codecChosen: boolean;
+  /** CrossPOV's own player can play H.265 on this PC (checked by the app window). */
+  h265Plays: boolean;
   /** The game's whole screen (smooth), or just its window. */
   captureMode: "window" | "screen";
   // Which games to record
@@ -113,6 +117,8 @@ export const DEFAULT_SETTINGS: Settings = {
   encoder: "auto",
   format: "mp4",
   codec: "h264",
+  codecChosen: false,
+  h265Plays: false,
   captureMode: "screen",
   recordFullscreen: true,
   customGames: [],

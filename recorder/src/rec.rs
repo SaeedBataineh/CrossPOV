@@ -472,9 +472,29 @@ impl Recorder {
         Ok(())
     }
 
+    /// The most B-frames `encoder` takes on this graphics card: NVENC's own
+    /// default says (2, or 0 where the card has none, like H.265 on a
+    /// GTX 10-series, which fails to start with any). Others: 2, as always.
+    fn max_bframes(&self, encoder: &str) -> i64 {
+        if !encoder.starts_with("obs_nvenc") {
+            return 2;
+        }
+        // SAFETY: OBS's defaults for a registered encoder id, released here.
+        unsafe {
+            let d = (self.o.obs_encoder_defaults)(c(encoder).as_ptr());
+            if d.is_null() {
+                return 2;
+            }
+            let bf = (self.o.obs_data_get_int)(d, c("bf").as_ptr());
+            (self.o.obs_data_release)(d);
+            bf
+        }
+    }
+
     /// The video encoder, AAC for each track, and the replay buffer.
     fn make_outputs(&mut self) -> Result<(), String> {
         let p = self.profile.clone().ok_or("no encoder settings yet")?;
+        let bf = if p.light { 0 } else { 2.min(self.max_bframes(&p.encoder)) };
         let enc = self.data(&json!({
             "rate_control": "VBR", "bitrate": p.kbps, "max_bitrate": p.kbps * 3 / 2, "keyint_sec": 2,
             // p4: close to p5's picture at these bitrates, with room left on
@@ -482,7 +502,7 @@ impl Recorder {
             // OBS 31+'s NVENC reads "preset" ("preset2" was the old name, and
             // left it on its default p5) and turns lookahead on by default,
             // which costs the encoder more at high frame rates.
-            "preset": if p.light { "p2" } else { "p4" }, "tune": "hq", "multipass": "disabled", "bf": if p.light { 0 } else { 2 },
+            "preset": if p.light { "p2" } else { "p4" }, "tune": "hq", "multipass": "disabled", "bf": bf,
             "lookahead": false
         }));
         let aac = self.data(&json!({ "bitrate": 160 }));
