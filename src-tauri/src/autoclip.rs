@@ -716,6 +716,7 @@ fn name_hotkey_clips(m: &MatchSummary, zero: u64, me: &str, agent: &str, clip_ro
         meta.agent = Some(agent.to_string());
         if let Some(length) = c.duration_sec {
             meta.marks = Some(kill_marks(m, me, zero, c.created_ms, length));
+            meta.marks_synced = None; // New marks: checked against the video again.
         }
         clips::write_meta(clip_root, path, &meta);
     }
