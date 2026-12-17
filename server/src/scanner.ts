@@ -26,6 +26,8 @@ export interface ScannerStream {
   team: string;
   /** Their measured broadcast delay. */
   delaySec?: number | null;
+  /** The agent their HUD showed, when the scanner could tell: names the player (agents are unique per team). */
+  agent?: string;
 }
 
 export interface ScannerResult {
@@ -132,13 +134,36 @@ export function eliminations(m: MatchSummary, order: number[]): { decidedMs: num
   return out.slice(0, 40);
 }
 
+/**
+ * Each player's team, agent and death times (no names or ids), so the scanner
+ * can tell from a VOD's HUD which player a stream was, and read it only while
+ * the whole team was alive (a dead player spectates a teammate).
+ */
+export function scannerLineup(m: MatchSummary): { team: string; agent: string; deathsMs: number[] }[] {
+  return m.players.slice(0, 12).map((p) => ({
+    team: p.team,
+    agent: p.agent,
+    deathsMs: m.kills.filter((k) => k.victim === p.puuid).map((k) => k.atMs).slice(0, 40),
+  }));
+}
+
+/** The player a scanner find was: the one on its team playing the agent its HUD showed. */
+export function playerForStream(m: MatchSummary, s: ScannerStream): string | null {
+  if (!s.agent) return null;
+  const norm = (a: string) => a.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const hits = m.players.filter((p) => p.team === s.team && norm(p.agent) === norm(s.agent!));
+  return hits.length === 1 ? hits[0].puuid : null;
+}
+
 export async function scannerStreams(env: ScannerEnv, m: MatchSummary): Promise<ScannerResult> {
   if (!env.SCANNER_URL || !env.SCANNER_KEY) return { status: "off", streams: [] };
   const body = scannerMatch(m);
   if (!body) return { status: "done", streams: [] };
   try {
-    const r = (await call(env, "POST", "/match", JSON.stringify(body))) as { status?: string; streams?: ScannerStream[] };
-    const streams = (r.streams ?? []).filter((s) => typeof s.login === "string" && /^[a-z0-9_]{3,25}$/i.test(s.login) && typeof s.team === "string");
+    const r = (await call(env, "POST", "/match", JSON.stringify({ ...body, lineup: scannerLineup(m) }))) as { status?: string; streams?: ScannerStream[] };
+    const streams = (r.streams ?? [])
+      .filter((s) => typeof s.login === "string" && /^[a-z0-9_]{3,25}$/i.test(s.login) && typeof s.team === "string")
+      .map((s) => (typeof s.agent === "string" && s.agent.length <= 32 ? s : { ...s, agent: undefined }));
     return { status: r.status === "done" ? "done" : "pending", streams };
   } catch {
     return { status: "error", streams: [] };

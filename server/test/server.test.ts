@@ -610,3 +610,76 @@ test("a name-only link to a channel streaming another game isn't shown, saved, o
   assert.equal(valorant.scanner["/links/forget"], undefined);
   assert.deepEqual((valorant.scanner["/links/save"]?.links as { login: string }[]).map((l) => l.login), ["streamer_two"]);
 });
+
+test("a scanner find whose HUD showed their agent becomes that player's streamer, with nobody asked to pick", async () => {
+  const { playerForStream, scannerLineup } = await import("../src/scanner.ts");
+  const start = Date.parse("2026-11-24T19:00:00.000Z");
+  const match: HMatch = {
+    ...SAMPLE,
+    players: [
+      ...SAMPLE.players!,
+      { puuid: "hid", name: "Hidden Name", tag: "0000", team_id: "Red", agent: { name: "KAY/O" }, stats: { kills: 1, deaths: 1, assists: 1 } },
+    ],
+    rounds: [0, 1, 2, 3, 4].map((id) => ({ id, winning_team: id % 2 ? "Red" : "Blue" })),
+    kills: [0, 1, 2, 3, 4].map((r) => ({ round: r, time_in_match_in_ms: r * 100_000 + 60_000, time_in_round_in_ms: 55_000, killer: { puuid: "me" }, victim: { puuid: "hid" }, weapon: { name: "Vandal" } })),
+  };
+  const m = fromHenrikV4(match);
+  assert.equal(playerForStream(m, { login: "x", team: "Red", agent: "kayo" }), "hid", "agent names compared loosely");
+  assert.equal(playerForStream(m, { login: "x", team: "Blue", agent: "KAY/O" }), null, "wrong team");
+  assert.equal(playerForStream(m, { login: "x", team: "Red" }), null, "no agent: still a suggestion");
+  assert.deepEqual(scannerLineup(m).find((p) => p.agent === "KAY/O"), { team: "Red", agent: "KAY/O", deathsMs: [60_000, 160_000, 260_000, 360_000, 460_000] });
+  assert.ok(!JSON.stringify(scannerLineup(m)).includes("hid"), "no player ids or names go to the scanner");
+
+  const env = {
+    HENRIK_API_KEY: "test-key",
+    HENRIK_BASE: "https://upstream.test",
+    TWITCH_CLIENT_ID: "cid",
+    TWITCH_CLIENT_SECRET: "secret",
+    TWITCH_API_BASE: "https://api.test",
+    TWITCH_AUTH_BASE: "https://id.test",
+    TWITCH_GQL_BASE: "https://gql.test",
+    SCANNER_URL: "http://vps.test:8787",
+    SCANNER_KEY: SKEY,
+  };
+  const run = async (agent: string | undefined, id: string) => {
+    const scanner: Record<string, Record<string, unknown>> = {};
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const reply = (data: unknown) => Response.json({ data });
+      if (url.host === "upstream.test") return Response.json({ data: { ...match, metadata: { ...match.metadata, match_id: id } } });
+      if (url.host === "vps.test:8787") {
+        scanner[url.pathname] = await openedRequest(init, url.pathname);
+        if (url.pathname === "/links/lookup") return sealedAnswer(init, { links: [] });
+        if (url.pathname === "/match") return sealedAnswer(init, { status: "done", streams: [{ login: "hiddenstreamer", team: "Red", delaySec: 40, agent }] });
+        if (url.pathname === "/verify") return sealedAnswer(init, { status: "done", verdict: "match", shiftSec: 40 });
+        return sealedAnswer(init, { saved: 1 });
+      }
+      if (url.host === "id.test") return Response.json({ access_token: "tok", expires_in: 3600 });
+      if (url.host === "gql.test") return Response.json({ data: { v0: { game: { name: "VALORANT" }, moments: { edges: [] } } } });
+      if (url.pathname === "/helix/users") return reply(url.searchParams.getAll("login").includes("hiddenstreamer") ? [{ id: "7", login: "hiddenstreamer", display_name: "HiddenStreamer" }] : []);
+      if (url.pathname === "/helix/streams") return reply([{ id: "s7", user_id: "7", game_name: "VALORANT", started_at: new Date(start - 3_600_000).toISOString() }]);
+      if (url.pathname === "/helix/videos")
+        return reply([{ id: "907", url: "https://www.twitch.tv/videos/907", created_at: new Date(start - 3_600_000).toISOString(), duration: "3h", type: "archive", stream_id: "s7" }]);
+      throw new Error("unexpected " + url);
+    }) as typeof fetch;
+    try {
+      const res = await handleApi(new Request(`https://crosspov.test/api/match/eu/${id}/streamers?me=me`), env);
+      return { status: res.status, body: (await res.json()) as { streamers: { puuid: string; channel: { login: string }; verify?: { verdict: string; delaySec: number } }[]; suggested: { login: string }[] }, scanner };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+
+  const named = await run("KAY/O", "0b6d5e1f-1a2b-4c3d-8e9f-0123456789a1");
+  assert.equal(named.status, 200);
+  assert.deepEqual(named.body.streamers.map((s) => [s.puuid, s.channel.login]), [["hid", "hiddenstreamer"]]);
+  assert.deepEqual(named.body.streamers[0].verify, { verdict: "match", delaySec: 40 }, "the scanner's measured delay places the clips");
+  assert.deepEqual(named.body.suggested, []);
+  assert.deepEqual(named.scanner["/links/save"], { links: [{ puuid: "hid", login: "hiddenstreamer", userId: "7", kind: "smurf", source: "scoreboard" }] }, "found by account next time");
+  assert.ok(Array.isArray(named.scanner["/match"].lineup));
+
+  const unknown = await run(undefined, "0b6d5e1f-1a2b-4c3d-8e9f-0123456789a2");
+  assert.deepEqual(unknown.body.streamers, []);
+  assert.deepEqual(unknown.body.suggested.map((s) => s.login), ["hiddenstreamer"], "agent unclear: the user picks, as before");
+});

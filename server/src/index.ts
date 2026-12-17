@@ -12,9 +12,9 @@
 // upstream once, which keeps us inside the free rate limit.
 
 import { fromHenrikV4, isSkippedMatch, isSkippedMode, type HMatch, type MatchSummary } from "./match.ts";
-import { scannerForgetLinks, scannerHealth, scannerLinks, scannerSaveLinks, scannerStreams, scannerVerify, type ScannerEnv } from "./scanner.ts";
+import { playerForStream, scannerForgetLinks, scannerHealth, scannerLinks, scannerSaveLinks, scannerStreams, scannerVerify, type ScannerEnv, type VerifyResult } from "./scanner.ts";
 import { clientVersion, LATEST_JSON, outdated, parseLatest, type Latest } from "./appVersion.ts";
-import { checkChannel, findStreamers, isMainAccount, twitchAvatar, TwitchError, type TwitchEnv, type WrongGame } from "./twitch.ts";
+import { checkChannel, findStreamers, isMainAccount, twitchAvatar, TwitchError, type StreamerResult, type TwitchEnv, type WrongGame } from "./twitch.ts";
 
 /** A Workers Rate Limiting binding (wrangler.jsonc "ratelimits"). */
 interface RateLimit {
@@ -284,7 +284,23 @@ async function streamers(region: string, id: string, url: URL, env: Env, ctx?: E
   // Its answer can take a few minutes ("pending"); apps check again later.
   const scan = await scannerStreams(env, match);
   const known = new Set(all.streamers.map((s) => s.channel.login.toLowerCase()));
-  const suggested = scan.streams.filter((s) => !known.has(s.login.toLowerCase()));
+  const foundPlayers = new Set(all.streamers.map((s) => s.puuid));
+  // A find whose HUD showed which agent they played names the player: it's a
+  // streamer like any found by name, with nobody asked to pick. The rest stay
+  // suggestions (team known, player not).
+  const named: (StreamerResult & { verify: VerifyResult })[] = [];
+  const suggested: typeof scan.streams = [];
+  for (const s of scan.streams) {
+    if (known.has(s.login.toLowerCase())) continue;
+    const puuid = playerForStream(match, s);
+    const hit = puuid && !foundPlayers.has(puuid) ? await scannerPick(env, match, puuid, s.login, ttl, ctx) : null;
+    if (!hit) {
+      suggested.push(s);
+      continue;
+    }
+    foundPlayers.add(hit.puuid);
+    if (hit.puuid !== me) named.push({ ...hit, verify: { verdict: "match", delaySec: s.delaySec ?? null } });
+  }
   // Each streamer's VOD runs late by agent select plus their stream delay
   // (1-2 minutes): the scanner measures it from when rounds ended, so clips
   // are cut at the right second. "pending" until it has (a minute or two).
@@ -310,8 +326,39 @@ async function streamers(region: string, id: string, url: URL, env: Env, ctx?: E
       }),
     )
   ).filter((s) => s !== null);
+  measured.push(...named);
   const pending = scan.status === "pending" || measured.some((s) => "verify" in s && s.verify?.verdict === "pending");
   return json({ ...all, streamers: measured, suggested, scanner: scan.status }, 200, pending ? 0 : ttl);
+}
+
+/**
+ * The scanner saw `login` in this match as player `puuid` (by their agent):
+ * their channel and VOD as for a name match, cached like it. The link is
+ * saved, so their later matches are found by account at once. Null if
+ * Twitch doesn't show them live or with a VOD for it.
+ */
+async function scannerPick(env: Env, match: MatchSummary, puuid: string, login: string, ttl: number, ctx?: ExecutionContext): Promise<StreamerResult | null> {
+  return cachedData(`scanpick/${match.id.toLowerCase()}/${login.toLowerCase()}`, ttl, ctx, async () => {
+    let hit: StreamerResult | undefined;
+    try {
+      [hit] = await checkChannel(env, match, puuid, login.toLowerCase());
+    } catch (err) {
+      if (err instanceof TwitchError) return null;
+      throw err;
+    }
+    const player = match.players.find((p) => p.puuid === puuid);
+    if (!hit || !player) return null;
+    const save = scannerSaveLinks(env, [{
+      puuid,
+      login: hit.channel.login.toLowerCase(),
+      userId: hit.channel.id,
+      kind: isMainAccount(player.name, hit.channel.login) ? "main" : "smurf",
+      source: "scoreboard",
+    }]);
+    if (ctx) ctx.waitUntil(save);
+    else await save;
+    return hit;
+  });
 }
 
 async function channel(region: string, id: string, url: URL, env: Env, ctx?: ExecutionContext): Promise<Response> {

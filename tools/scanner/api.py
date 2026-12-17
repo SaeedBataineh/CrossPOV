@@ -134,6 +134,18 @@ def parse_events(body: dict) -> list[tuple[int, int]]:
     return [(int(e["decidedMs"]), int(e["round"])) for e in (body.get("events") or [])[:40]]
 
 
+def parse_lineup(body: dict) -> dict[str, list]:
+    """{team: [Lineup(agent, deaths)]}: each player's agent and when they died (no names or ids)."""
+    from agents import Lineup
+
+    out: dict[str, list] = {}
+    for p in (body.get("lineup") or [])[:12]:
+        team, agent = str(p.get("team", ""))[:32], str(p.get("agent", ""))[:32]
+        if team and agent:
+            out.setdefault(team, []).append(Lineup(agent, [int(t) for t in (p.get("deathsMs") or [])[:40]]))
+    return out
+
+
 def parse_match(body: dict) -> tuple[str, int, int, tuple[str, str], list[Round]]:
     mid = str(body["id"])[:64]
     start = int(body["startedAt"])
@@ -150,7 +162,9 @@ class Matcher:
 
     def __init__(self, store: Store, verify_stream, examine=None):
         self.store = store
-        self.verify_stream = verify_stream  # (login, user_id, start, rounds, teams, team) -> dict | None
+        # (login, user_id, start, rounds, teams, team, events, lineup) -> dict | None;
+        # with the team's lineup it also says which agent they played ("agent").
+        self.verify_stream = verify_stream
         self.examine = examine  # (login, start, rounds, teams, team) -> {"verdict", ...}
         self.results: dict[str, tuple[float, dict]] = {}
         self.lock = threading.Lock()
@@ -161,6 +175,7 @@ class Matcher:
     def request(self, match: dict, now_ms: int | None = None) -> dict:
         mid, start, length, teams, rounds = parse_match(match)
         events = parse_events(match)
+        lineup = parse_lineup(match)
         if (now_ms if now_ms is not None else int(time.time() * 1000)) < readings_ready_at(start, length):
             return {"status": "pending"}  # not stored: the job starts once the readings are in
         with self.lock:
@@ -172,7 +187,7 @@ class Matcher:
                 return {"status": "busy"}
             self.results[mid] = (now, {"status": "pending"})
             self.jobs += 1
-        self.pool.submit(self._counted, self._run, mid, start, length, teams, rounds, events)
+        self.pool.submit(self._counted, self._run, mid, start, length, teams, rounds, events, lineup)
         return {"status": "pending"}
 
     def _counted(self, job, *args):
@@ -213,7 +228,7 @@ class Matcher:
         with self.lock:
             self.results[key] = (time.time(), result)
 
-    def _run(self, mid, start, length, teams, rounds, events=()):
+    def _run(self, mid, start, length, teams, rounds, events=(), lineup=None):
         try:
             rows = self.store.between(start - 60_000, start + length + PREVIEW_AGE_MS + MAX_DELAY_MS)
             readings = [Reading(r[0], r[2], r[4], r[5], r[3]) for r in rows]
@@ -221,7 +236,7 @@ class Matcher:
             candidates = match_streams(readings, start, length, rounds, teams)[:MAX_CANDIDATES]
             streams = []
             for c in candidates:
-                found = self.verify_stream(c.login, user_ids.get(c.login, ""), start, rounds, teams, c.team, events)
+                found = self.verify_stream(c.login, user_ids.get(c.login, ""), start, rounds, teams, c.team, events, (lineup or {}).get(c.team))
                 if found:
                     streams.append(found)
             result = {"status": "done", "streams": streams, "candidates": len(candidates)}
@@ -256,7 +271,7 @@ def twitch_vod_checker(client_id: str, secret: str, ytdlp: str):
                 return v, offset
         return None
 
-    def check(login, user_id, start, rounds, teams, team, events=()):
+    def check(login, user_id, start, rounds, teams, team, events=(), lineup=None):
         auth()
         found = vod_for(user_id, start)
         if not found:
@@ -271,6 +286,9 @@ def twitch_vod_checker(client_id: str, secret: str, ytdlp: str):
         if not verdict.ok:
             return None
         shift = measure_shift(playlist, offset, rounds, teams, team, list(events), ffmpeg, **fast) if events else None
+        agent = None
+        if lineup:
+            agent = which_agent(playlist, offset, shift if shift is not None else verdict.delay_s or 0, rounds, lineup, ffmpeg)
         return {
             "login": login,
             "userId": user_id,
@@ -279,6 +297,7 @@ def twitch_vod_checker(client_id: str, secret: str, ytdlp: str):
             "delaySec": shift if shift is not None else verdict.delay_s,
             "vod": {"id": v["id"], "url": v["url"], "offsetSec": round(offset)},
             "checked": verdict.checked,
+            **({"agent": agent} if agent else {}),
         }
 
     def examine(login, start, rounds, teams, team, events=(), mode="check"):
@@ -308,6 +327,25 @@ def twitch_vod_checker(client_id: str, secret: str, ytdlp: str):
         return result
 
     return check, examine
+
+
+def which_agent(playlist, offset, shift, rounds, lineup, ffmpeg, grab=None) -> str | None:
+    """The agent this VOD's streamer played, from their HUD's ability icons, or None if unclear."""
+    import agents
+    from verify import frame_at
+
+    try:
+        candidates = agents.team_candidates(agents.icons(), lineup)
+        if not candidates:
+            return None
+        starts = [r.start_ms for r in rounds if r.start_ms is not None]
+        moments = [offset + ms / 1000 + shift for ms in agents.safe_moments(starts, lineup)]
+        agent, detail = agents.identify(grab or (lambda t: frame_at(playlist, t, ffmpeg)), moments, candidates)
+        print(f"which agent: {agent} {detail}", flush=True)
+        return agent
+    except Exception as e:  # never blocks the find itself
+        print(f"which agent failed: {e}", flush=True)
+        return None
 
 
 def judge(run, teams, team) -> dict:
