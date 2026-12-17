@@ -5,6 +5,7 @@ import {
   ArrowClockwise,
   ArrowCounterClockwise,
   BookmarkSimple,
+  CornersIn,
   CornersOut,
   Keyboard,
   MagnifyingGlassMinus,
@@ -105,6 +106,16 @@ export function PlayerControls({
   const [kf, setKf] = useState<KeyframeIndex | null>(null);
   const [dragging, setDragging] = useState<null | "seek" | "start" | "end" | "scroll">(null);
   const [help, setHelp] = useState(false);
+  /** Fullscreen: a plain player (a seek bar and the basics), no editing. */
+  const [fs, setFs] = useState(false);
+  /** Fullscreen and playing with the mouse still: the controls fade out. */
+  const [idle, setIdle] = useState(false);
+  const fsRef = useRef(false);
+  fsRef.current = fs;
+  const fsFill = useRef<HTMLDivElement>(null);
+  const fsTime = useRef<HTMLSpanElement>(null);
+  const fsSeek = useRef<HTMLDivElement>(null);
+  const fsDrag = useRef(false);
   const bookmarks = useBookmarks(bookmarkKey);
 
   const area = useRef<HTMLDivElement>(null);
@@ -234,6 +245,10 @@ export function PlayerControls({
       const label = clock(t, 2);
       if (headTip.current) headTip.current.textContent = label;
       if (nowText.current) nowText.current.textContent = label;
+      const d = durRef.current;
+      if (fsFill.current) fsFill.current.style.width = `${d > 0 ? Math.max(0, Math.min(100, (t / d) * 100)) : 0}%`;
+      if (fsTime.current) fsTime.current.textContent = `${clock(t)} / ${clock(d)}`;
+      fsSeek.current?.setAttribute("aria-valuenow", String(Math.round(t)));
       area.current?.setAttribute("aria-valuenow", String(Math.round(t)));
       area.current?.setAttribute("aria-valuetext", `${clock(t)} of ${clock(durRef.current)}`);
     },
@@ -273,7 +288,7 @@ export function PlayerControls({
   useLayoutEffect(() => {
     const v = video.current;
     if (v) place(inCut(seeker.current?.time ?? v.currentTime));
-  }, [view, width, dur, place, video, inCut, trim]);
+  }, [view, width, dur, place, video, inCut, trim, fs]);
 
   // The ruler: ticks that fit the zoom.
   useLayoutEffect(() => {
@@ -365,6 +380,52 @@ export function PlayerControls({
     else void box.current?.requestFullscreen?.();
   }, [box]);
 
+  // Entering fullscreen ends cutting: fullscreen only plays.
+  useEffect(() => {
+    const change = () => {
+      const on = Boolean(box.current) && document.fullscreenElement === box.current;
+      setFs(on);
+      if (on) {
+        setHelp(false);
+        onTrimRef.current?.(null);
+      }
+    };
+    document.addEventListener("fullscreenchange", change);
+    return () => document.removeEventListener("fullscreenchange", change);
+  }, [box]);
+
+  // Fullscreen: the controls and the pointer hide after 2.5 s still while playing.
+  useEffect(() => {
+    const el = box.current;
+    if (!fs || !el) {
+      setIdle(false);
+      return;
+    }
+    let t = 0;
+    const wake = () => {
+      setIdle(false);
+      clearTimeout(t);
+      t = window.setTimeout(() => {
+        if (!video.current?.paused && !fsDrag.current) setIdle(true);
+      }, 2500);
+    };
+    wake();
+    const events = ["pointermove", "pointerdown", "keydown"] as const;
+    events.forEach((e) => (e === "keydown" ? window : el).addEventListener(e, wake));
+    video.current?.addEventListener("pause", wake);
+    video.current?.addEventListener("play", wake);
+    const v = video.current;
+    return () => {
+      clearTimeout(t);
+      events.forEach((e) => (e === "keydown" ? window : el).removeEventListener(e, wake));
+      v?.removeEventListener("pause", wake);
+      v?.removeEventListener("play", wake);
+    };
+  }, [fs, box, video]);
+  useEffect(() => {
+    box.current?.classList.toggle("fs-idle", fs && idle);
+  }, [fs, idle, box]);
+
   /** Starts cutting around the fights, else the whole clip. */
   const startCut = useCallback((): Range | null => {
     const d = durRef.current;
@@ -454,6 +515,8 @@ export function PlayerControls({
       };
       if (k === "escape" && !cutting && !help) return; // Not cutting: Escape is the viewer's (back).
       if (k === "b" && !bookmarkKey) return;
+      // Fullscreen is for watching: no cutting, bookmarks or timeline zoom.
+      if (fsRef.current && ["i", "o", "b", "+", "=", "-"].includes(k)) return;
       const f = act[k];
       if (!f) return;
       // Space only plays/pauses: preventDefault also stops a focused button
@@ -604,6 +667,39 @@ export function PlayerControls({
   const zoomedRef = useRef(zoomed);
   zoomedRef.current = zoomed;
 
+  // --- Fullscreen seek bar ---------------------------------------------------
+
+  const fsTimeAt = (clientX: number) => {
+    const r = fsSeek.current?.getBoundingClientRect();
+    if (!r || !r.width) return 0;
+    return Math.max(0, Math.min(durRef.current, ((clientX - r.left) / r.width) * durRef.current));
+  };
+  const fsDown = (e: RPointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const v = video.current;
+    fsDrag.current = true;
+    busy.current = true;
+    setDragging("seek");
+    wasPlaying.current = Boolean(v && !v.paused);
+    v?.pause();
+    fsSeek.current?.setPointerCapture(e.pointerId);
+    seeker.current?.scrub(fsTimeAt(e.clientX));
+  };
+  const fsMove = (e: RPointerEvent) => {
+    if (fsDrag.current) seeker.current?.scrub(fsTimeAt(e.clientX));
+  };
+  const fsUp = () => {
+    if (!fsDrag.current) return;
+    fsDrag.current = false;
+    busy.current = false;
+    setDragging(null);
+    const s = seeker.current;
+    if (s?.target != null) s.seek(s.target);
+    if (wasPlaying.current) void video.current?.play().catch(() => {});
+    wasPlaying.current = false;
+  };
+
   // --- Render ---------------------------------------------------------------
 
   const x = (t: number) => xOf(t, view, width);
@@ -622,7 +718,62 @@ export function PlayerControls({
   const ready = width > 0 && dur > 0;
 
   return (
-    <div className={`pc${dragging ? " dragging" : ""}`}>
+    <div className={`pc${dragging ? " dragging" : ""}${fs ? " fs" : ""}${fs && idle ? " idle" : ""}`}>
+      {fs && (
+        <div className="fs-controls">
+          <div
+            className="fs-seek"
+            ref={fsSeek}
+            onPointerDown={fsDown}
+            onPointerMove={fsMove}
+            onPointerUp={fsUp}
+            onPointerCancel={fsUp}
+            onLostPointerCapture={fsUp}
+            role="slider"
+            aria-label="Position"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(dur)}
+            tabIndex={0}
+          >
+            <div className="fs-track">
+              <div className="fs-fill" ref={fsFill}>
+                <span className="fs-knob" />
+              </div>
+            </div>
+          </div>
+          <div className="fs-bar">
+            <button type="button" className="pc-btn" onClick={toggle} aria-label={paused ? "Play" : "Pause"} title={paused ? "Play (Space)" : "Pause (Space)"}>
+              {paused ? <Play size={22} weight="fill" aria-hidden /> : <Pause size={22} weight="fill" aria-hidden />}
+            </button>
+            <span className="pc-sound">
+              <button type="button" className="pc-btn" onClick={() => { if (video.current) video.current.muted = !video.current.muted; }} aria-label={muted ? "Unmute" : "Mute"} title="Mute (M)">
+                {sound}
+              </button>
+              <input
+                className="pc-vol"
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={muted ? 0 : volume}
+                aria-label="Volume"
+                style={{ "--vol": `${(muted ? 0 : volume) * 100}%` } as CSSProperties}
+                onChange={(e) => {
+                  const v = video.current;
+                  if (!v) return;
+                  v.volume = Number(e.target.value);
+                  v.muted = v.volume === 0;
+                }}
+              />
+            </span>
+            <span className="fs-time" ref={fsTime}>{`0:00 / ${clock(dur)}`}</span>
+            <span className="spacer" />
+            <button type="button" className="pc-btn" onClick={fullscreen} aria-label="Exit fullscreen" title="Exit fullscreen (F / Esc)">
+              <CornersIn size={20} weight="bold" aria-hidden />
+            </button>
+          </div>
+        </div>
+      )}
       <div className="pc-bar">
         <div className="pc-left">
           {canTrim && onTrim && (

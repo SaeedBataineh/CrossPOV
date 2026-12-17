@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Camera, CaretLeft, CaretRight, FolderOpen, PencilSimple, Trash } from "@phosphor-icons/react";
+import { ArrowRight, ArrowSquareOut, Camera, CaretLeft, CaretRight, FolderOpen, PencilSimple, Trash } from "@phosphor-icons/react";
 import { PlayerControls, fine, type Range } from "../components/ClipPlayer";
-import { Avatar, cardMeta, cardTitle, clipPicture, renameClip } from "../components/ui";
+import { Avatar, cardTitle, renameClip } from "../components/ui";
 import { clipVideoSrc, scrubProxy, findMe, isDesktop, openClip, revealClip, saveFrame, syncStreamerClips, trimClip, type ClipInfo, type MatchStreamers, type MatchSummary } from "../lib/backend";
 import { result, resultColor } from "../lib/matchInfo";
 import { findPairs, fightMarks, matchOf, pairsWith, vodLink } from "../lib/pairs";
@@ -196,7 +196,6 @@ export default function Viewer({
   // From the match when it's in the history, else the marks saved with the clip.
   const marks = !shownClip ? [] : match && me ? fightMarks(shownClip, match, me.puuid, st?.puuid, matches) : (shownClip.marks ?? []);
   const vod = theirs ? vodLink(theirs) : null;
-  const more = match ? clips.filter((c) => c.path !== mine?.path && c.path !== theirs?.path && matchOf(c, matches)?.id === match.id) : [];
 
   // Previous / next clip: in the list you opened it from (its tab, search and sort), else every clip newest first.
   const list = order?.some((c) => c.path === clip.path) ? order : clips;
@@ -207,6 +206,8 @@ export default function Viewer({
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.target instanceof HTMLInputElement || document.querySelector(".dialog")) return;
+      // Fullscreen is a plain player: Escape leaves fullscreen, not the clip.
+      if (document.fullscreenElement) return;
       // The player handles Escape first while cutting (it ends cutting).
       if (e.key === "Escape") onBack();
       else if (e.key === "[" && prev) onOpen(prev);
@@ -295,6 +296,7 @@ export default function Viewer({
           <button type="button" className="icon-act" onClick={() => void renameClip(clip)} title="Rename" aria-label="Rename this clip"><PencilSimple size={17} aria-hidden /></button>
           {isDesktop && <button type="button" className="icon-act" onClick={() => void frame()} title="Save this frame as a full-size picture" aria-label="Save this frame as a picture"><Camera size={17} aria-hidden /></button>}
           {isDesktop && <button type="button" className="icon-act" onClick={run(() => revealClip(clip.path))} title="Show in folder" aria-label="Show in folder"><FolderOpen size={17} aria-hidden /></button>}
+          {isDesktop && <button type="button" className="icon-act" onClick={run(() => openClip((shownClip ?? clip).path))} title="Open in your video player" aria-label="Open in your video player"><ArrowSquareOut size={17} aria-hidden /></button>}
           <button type="button" className="icon-act danger" onClick={() => void remove()} title="Delete" aria-label="Delete this clip"><Trash size={17} aria-hidden /></button>
           <span className="acts-sep" aria-hidden="true" />
           <button type="button" className="icon-act" disabled={!prev} onClick={() => prev && onOpen(prev)} title="Previous clip ( [ )" aria-label="Previous clip"><CaretLeft size={17} weight="bold" aria-hidden /></button>
@@ -376,44 +378,20 @@ export default function Viewer({
               )}
             </>
           ) : null}
-        </div>
-
-        <aside className="viewer-side">
           {theirs && (
-            <div className="side-box">
-              <p className="eyebrow">The other side</p>
-              <div className="row" style={{ gap: 12 }}>
-                <Avatar name={theirs.streamer ?? "?"} avatar={st?.channel.avatar} agent={streamerPlayer?.agent} size={40} />
-                <span className="stack" style={{ gap: 2, minWidth: 0 }}>
-                  <b className="ellipsis">{theirs.streamer ?? "Streamer"}</b>
-                  <span className="muted small">
-                    {[streamerPlayer && me ? (streamerPlayer.team === me.team ? "Teammate" : "Enemy") : null, streamerPlayer?.agent, "Twitch"].filter(Boolean).join(" · ")}
-                  </span>
+            <div className="other-side">
+              <Avatar name={theirs.streamer ?? "?"} avatar={st?.channel.avatar} agent={streamerPlayer?.agent} size={36} />
+              <span className="stack" style={{ gap: 2, minWidth: 0 }}>
+                <b className="ellipsis">{theirs.streamer ?? "Streamer"}</b>
+                <span className="muted small ellipsis">
+                  {[streamerPlayer && me ? (streamerPlayer.team === me.team ? "Teammate" : "Enemy") : null, streamerPlayer?.agent, mine ? "Lined up with your clip from their public VOD" : "Cut from their public VOD"].filter(Boolean).join(" · ")}
                 </span>
-              </div>
-              <p className="muted small" style={{ margin: 0 }}>{mine ? "Lined up with your clip from their public VOD." : "Cut from their public VOD."}</p>
-              {vod && <a className="btn quiet full" href={vod} target="_blank" rel="noreferrer">Open their VOD on Twitch</a>}
+              </span>
+              <span className="spacer" />
+              {vod && <a className="btn quiet sm-btn" href={vod} target="_blank" rel="noreferrer">Open their VOD on Twitch</a>}
             </div>
           )}
-
-          {more.length > 0 && (
-            <div className="stack" style={{ gap: 4 }}>
-              <p className="eyebrow">More from this match</p>
-              {more.slice(0, 6).map((c) => (
-                <button key={c.path} type="button" className="mini-clip" onClick={() => onOpen(c)}>
-                  <span className={c.kind === "theirs" ? "mini-thumb theirs" : "mini-thumb"} aria-hidden="true">{clipPicture(c) && <img src={clipPicture(c)!} alt="" loading="lazy" decoding="async" />}</span>
-                  <span className="stack" style={{ gap: 1, minWidth: 0 }}>
-                    <b className="ellipsis">{c.round != null ? `R${c.round} · ` : ""}{cardTitle(c)}</b>
-                    <span className="muted small ellipsis">{c.kind === "theirs" ? c.streamer : cardMeta(c)}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          <span className="spacer" />
-          {isDesktop && <button type="button" className="btn quiet full" onClick={run(() => openClip((shownClip ?? clip).path))}>Open in your video player</button>}
-        </aside>
+        </div>
       </div>
     </section>
   );
