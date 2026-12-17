@@ -248,6 +248,43 @@ export async function audioPeaks(path: string): Promise<number[] | null> {
   }
 }
 
+// ---------- Video editor ----------
+
+/** A link the editor's player can play an audio file you picked from. */
+export async function audioFileSrc(path: string): Promise<string> {
+  if (!isDesktop) throw NEEDS_APP("Adding audio");
+  return tauriInvoke<string>("play_audio_in_app", { path });
+}
+
+/** An audio file's length and its sound as peaks (0..1) for the timeline. */
+export async function audioFileInfo(path: string): Promise<{ durationSec: number | null; peaks: number[] }> {
+  if (!isDesktop) throw NEEDS_APP("Adding audio");
+  return tauriInvoke("audio_file_info", { path });
+}
+
+/** Asks for audio files (songs, voice lines, sounds). Returns their paths. */
+export async function pickAudioFiles(): Promise<string[]> {
+  if (!isDesktop) return [];
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = await open({ multiple: true, filters: [{ name: "Audio", extensions: ["mp3", "wav", "m4a", "aac", "ogg", "opus", "flac"] }] });
+  return Array.isArray(picked) ? picked : typeof picked === "string" ? [picked] : [];
+}
+
+export interface EditPayload {
+  name: string;
+  clips: { path: string; start: number; end: number; volume: number; speed: number }[];
+  audio: { path: string; at: number; start: number; end: number; volume: number }[];
+}
+
+/** Exports the editor's timeline as a new clip in My Clips. */
+export async function exportEdit(project: EditPayload): Promise<ClipInfo> {
+  if (!isDesktop) throw NEEDS_APP("Exporting");
+  return tauriInvoke<ClipInfo>("export_edit", { project });
+}
+
+/** How far an export is (0..1). */
+export const onExportProgress = (cb: (done: number) => void) => listen<number>("edit-export-progress", cb);
+
 /** A short report about what the app is doing, for problem reports. */
 export async function diagnostics(): Promise<string> {
   if (!isDesktop) return `CrossPOV website demo\n${navigator.userAgent}`;
