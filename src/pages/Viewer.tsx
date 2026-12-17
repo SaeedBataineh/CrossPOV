@@ -331,7 +331,6 @@ export default function Viewer({
                 <div className="player-wrap" ref={box}>
                   <div className="video-stage">
                     <div className="video-box">
-                      <span className={shownClip.kind === "theirs" ? "tag them" : "tag you"}>{shownClip.kind === "theirs" ? `THEIR VIEW · ${shownClip.streamer ?? ""}` : "YOUR VIEW"}</span>
                       <video
                         ref={video}
                         key={shownClip.path}
