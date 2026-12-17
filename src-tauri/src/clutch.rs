@@ -1,7 +1,8 @@
 //! Your clutches in a VALORANT match, from its kill feed: rounds where you
 //! were the last one alive on your team against 2 or more (a 1vX), or one of
-//! two alive against 4 or 5. Autoclip cuts them from your recording, and the
-//! streamer worker cuts the same moments from streaming teammates' VODs.
+//! two alive against 4 or 5. Dying while a teammate is still up makes it their
+//! clutch, not yours. Autoclip cuts them from your recording, and the streamer
+//! worker cuts the same moments from streaming teammates' VODs.
 
 use std::collections::{HashMap, HashSet};
 
@@ -73,6 +74,12 @@ pub fn clutches(m: &MatchSummary, me: &str, won_only: bool) -> Vec<Clutch> {
                 allies = allies.saturating_sub(1);
             } else {
                 enemies = enemies.saturating_sub(1);
+            }
+            if k.victim == me && allies > 0 {
+                // You died with a teammate still up: whatever happens now is
+                // their clutch (you're spectating it), not yours.
+                found = None;
+                break;
             }
             if dead.contains(me) {
                 continue; // You're out: the clutch (if any) is over.
@@ -202,6 +209,38 @@ mod tests {
     fn dying_first_is_not_your_clutch() {
         let kills = vec![kill(0, 10_000, "e1", "me"), kill(0, 11_000, "e1", "a1"), kill(0, 12_000, "e1", "a2"), kill(0, 13_000, "e1", "a3")];
         assert!(clutches(&game(kills, ["Blue", "Red", "Red"]), "me", false).is_empty());
+    }
+
+    #[test]
+    fn dying_in_a_2v4_is_not_your_clutch() {
+        // 2v4, you die, your teammate wins the 1v4 while you spectate.
+        let kills = vec![
+            kill(0, 10_000, "e1", "a1"),
+            kill(0, 11_000, "e1", "a2"),
+            kill(0, 11_500, "a4", "e1"),
+            kill(0, 12_000, "e2", "a3"), // 2v4: you and a4
+            kill(0, 20_000, "e2", "me"),
+            kill(0, 30_000, "a4", "e2"),
+            kill(0, 31_000, "a4", "e3"),
+            kill(0, 32_000, "a4", "e4"),
+            kill(0, 33_000, "a4", "e5"),
+        ];
+        let m = game(kills, ["Blue", "Red", "Red"]);
+        assert!(clutches(&m, "me", true).is_empty());
+        assert!(clutches(&m, "me", false).is_empty());
+    }
+
+    #[test]
+    fn a_2v5_where_your_partner_dies_first_is_still_yours() {
+        let kills = vec![
+            kill(0, 10_000, "e1", "a1"),
+            kill(0, 11_000, "e1", "a2"),
+            kill(0, 12_000, "e1", "a3"), // 2v5
+            kill(0, 20_000, "e1", "a4"), // 1v5
+            kill(0, 30_000, "e1", "me"),
+        ];
+        let c = clutches(&game(kills, ["Red", "Red", "Red"]), "me", false);
+        assert_eq!((c.len(), c[0].label().as_str()), (1, "1v5"));
     }
 
     #[test]
