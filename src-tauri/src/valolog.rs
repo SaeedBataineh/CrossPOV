@@ -196,6 +196,82 @@ pub fn match_zero(m: &MatchSummary, t: &Timeline) -> Option<(u64, Source)> {
     Some((rough, Source::InGame))
 }
 
+/// Recording keeps going this long after VALORANT leaves a match (the last
+/// kill's clip needs a few seconds after it; the match end screen comes first).
+const AFTER_MATCH_MS: u64 = 20_000;
+
+/// Where the live loopstate is in VALORANT's current log.
+#[derive(Debug, Default)]
+struct Live {
+    /// The log's length read so far, and when the log was made (it's rewritten
+    /// each time VALORANT starts).
+    offset: u64,
+    created: Option<std::time::SystemTime>,
+    /// The latest "Loopstate changed ... to X" (X), if any.
+    state: Option<String>,
+    /// When (PC clock) VALORANT was last seen leaving a match.
+    left_ms: Option<u64>,
+}
+
+/// The state a loopstate line changes to ("INGAME", "MENUS", "PREGAME").
+fn loopstate(line: &[u8]) -> Option<&[u8]> {
+    const LOOP: &[u8] = b"Loopstate changed from ";
+    let i = find(line, LOOP)?;
+    let rest = &line[i + LOOP.len()..];
+    let to = find(rest, b" to ")?;
+    Some(rest[to + 4..].trim_ascii())
+}
+
+impl Live {
+    /// Takes in the log's text from `offset` on (only whole lines); returns
+    /// how many bytes were used.
+    fn feed(&mut self, text: &[u8], now: u64) -> usize {
+        let used = text.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        for line in text[..used].split(|&b| b == b'\n') {
+            if let Some(to) = loopstate(line.trim_ascii_end()) {
+                let was_in = self.state.as_deref() == Some("INGAME");
+                self.state = Some(String::from_utf8_lossy(to).into_owned());
+                if was_in && to != b"INGAME" {
+                    self.left_ms = Some(now);
+                }
+            }
+        }
+        self.offset += used as u64;
+        used
+    }
+
+    /// In a match (or just left one); None: the log hasn't said yet.
+    fn in_match(&self, now: u64) -> Option<bool> {
+        let state = self.state.as_deref()?;
+        Some(state == "INGAME" || self.left_ms.is_some_and(|t| now.saturating_sub(t) < AFTER_MATCH_MS))
+    }
+}
+
+/// Whether VALORANT is in a match right now, from the end of its current log
+/// (read on from where the last call stopped). None when the log can't be
+/// read or hasn't said: then the caller can't tell and should assume so.
+pub fn in_match_now() -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::sync::Mutex;
+    static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+    let path = Path::new(&std::env::var_os("LOCALAPPDATA")?).join("VALORANT").join("Saved").join("Logs").join("ShooterGame.log");
+    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let live = live.get_or_insert_with(Live::default);
+    let meta = fs::metadata(&path).ok()?;
+    let created = meta.created().ok();
+    if meta.len() < live.offset || created != live.created {
+        *live = Live { created, ..Live::default() };
+    }
+    if meta.len() > live.offset {
+        let mut f = fs::File::open(&path).ok()?;
+        f.seek(SeekFrom::Start(live.offset)).ok()?;
+        let mut text = Vec::new();
+        f.take(meta.len() - live.offset).read_to_end(&mut text).ok()?;
+        live.feed(&text, now_ms());
+    }
+    live.in_match(now_ms())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,5 +424,21 @@ mod tests {
         let death = zero + 114_541;
         assert!(death.abs_diff(seen) < 700, "{} ms off", death.abs_diff(seen));
         assert!((crate::autoclip::started_ms(&m).unwrap() + 78_000 + 114_541).abs_diff(seen) > 45_000, "the old fixed 78 s was 48 s off");
+    }
+
+    #[test]
+    fn follows_the_loopstate_live() {
+        let mut live = Live::default();
+        assert_eq!(live.in_match(0), None);
+        let menus = line("2026.11.30-10.00.00:000", "LogShooterGameState: Match Started");
+        let text = format!("{menus}\n[2026.11.30-10.00.01:000][1]LogGameFlowStateManager: Reconcile called with state: TransitionToInGame and new state: InGame. Changing state.\n[2026.11.30-10.00.02:000][2]LogShooter: Loopstate changed from PREGAME to INGAME\n[2026.11.30-10.00.03:000][3]partial");
+        let used = live.feed(text.as_bytes(), 1_000);
+        assert_eq!(used, text.rfind('\n').unwrap() + 1, "a part line waits for the rest");
+        assert_eq!(live.in_match(1_000), Some(true));
+        live.feed(b"[2026.11.30-10.40.00:000][9]LogShooter: Loopstate changed from INGAME to MENUS\n", 50_000);
+        assert_eq!(live.in_match(60_000), Some(true), "a few seconds more after the match");
+        assert_eq!(live.in_match(50_000 + AFTER_MATCH_MS), Some(false));
+        live.feed(b"[x] LogShooter: Loopstate changed from MENUS to PREGAME\n", 90_000);
+        assert_eq!(live.in_match(90_000), Some(false));
     }
 }

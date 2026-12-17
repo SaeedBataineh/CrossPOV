@@ -42,19 +42,25 @@ const SPARE_BYTES: u64 = 2_000_000_000;
 /// Once recording, it only stops below this (its own pieces use space, and
 /// stopping mid-match would lose the rest of the match's auto-clips).
 const LAST_BYTES: u64 = 2_000_000_000;
-/// Pieces are deleted after this long even if no match data came.
-const KEEP_PIECES: Duration = Duration::from_secs(3 * 3600);
+/// Pieces are deleted after this long even if no match data came (a match
+/// is recorded in 5-minute pieces, and its data comes minutes after it ends).
+const KEEP_PIECES: Duration = Duration::from_secs(90 * 60);
 
 pub fn session_dir(work: &Path) -> PathBuf {
     work.join("session")
 }
 
 /// Where the recorder should write the pieces now, if at all: auto-clip on,
-/// playing VALORANT, and room on the drive. `recording`: it already is (then
+/// in a VALORANT match, and room on the drive. `recording`: it already is (then
 /// it only stops when the drive is nearly full).
 pub fn wanted_session(work: &Path, settings: &Settings, game: Option<&Game>, recording: bool) -> Option<PathBuf> {
     let valorant = game.is_some_and(|g| g.exe.eq_ignore_ascii_case(VALORANT_EXE));
     if !(settings.auto_clip && (!settings.auto_clip_kills.is_empty() || settings.auto_clip_clutches) && valorant) {
+        return None;
+    }
+    // Only during a match, by VALORANT's log: menus, the queue and agent
+    // select would only fill the drive. Can't tell (no log): record.
+    if crate::valolog::in_match_now() == Some(false) {
         return None;
     }
     let need = if recording { LAST_BYTES } else { needed_bytes(ffmpeg::bitrate_kbps(settings)) };
@@ -325,11 +331,16 @@ fn cut_list(pieces: &[Piece], from: u64, to: u64, start_of: &mut dyn FnMut(&Path
 /// After a match: clips your multikills, names your hotkey clips from it,
 /// and deletes the pieces it no longer needs. Returns the new clips.
 pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root: &Path, ffmpeg: &Path) -> Vec<ClipInfo> {
-    // Deathmatch, Team Deathmatch and Skirmish are never clipped.
+    // Deathmatch, Team Deathmatch and Skirmish are never clipped (their
+    // recording goes now, not hours later).
     if crate::matches::is_skipped(m) {
+        drop_pieces(m, work, ffmpeg);
         return Vec::new();
     }
-    let Some(me) = find_me(m, &settings.riot_id) else { return Vec::new() };
+    let Some(me) = find_me(m, &settings.riot_id) else {
+        drop_pieces(m, work, ffmpeg);
+        return Vec::new();
+    };
     let (me_id, agent) = (me.puuid.clone(), me.agent.clone());
     let existing = clips::list(clip_root);
     // Saved with the match (the same start the editor's kill marks use).
@@ -374,6 +385,16 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
         clips::prune(clip_root, settings.storage_limit_gb);
     }
     made
+}
+
+/// Deletes the recording of a match nothing will be clipped from.
+pub fn drop_pieces(m: &MatchSummary, work: &Path, ffmpeg: &Path) {
+    let Some(zero) = m.clock_zero_ms.or_else(|| guess_zero(m)) else { return };
+    let end = zero + m.length_ms;
+    let mut length_of = |p: &Path| ffmpeg::media_duration(ffmpeg, p);
+    for p in pieces(&session_dir(work), &mut length_of).iter().filter(|p| p.end_ms > p.start_ms && p.end_ms <= end) {
+        let _ = fs::remove_file(&p.path);
+    }
 }
 
 /// How long to wait for the recording to catch up with a match.
@@ -498,7 +519,7 @@ fn name_hotkey_clips(m: &MatchSummary, zero: u64, me: &str, agent: &str, clip_ro
     }
 }
 
-/// Deletes pieces nothing will need (over 3 hours old). Returns the bytes freed.
+/// Deletes pieces nothing will need (over 90 minutes old). Returns the bytes freed.
 pub fn prune(work: &Path) -> u64 {
     let now = ms(SystemTime::now());
     let mut freed = 0;

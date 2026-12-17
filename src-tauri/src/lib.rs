@@ -112,6 +112,26 @@ fn clean_up_in_background(base: PathBuf) {
     });
 }
 
+/// A deathmatch or skirmish ended: its auto-clip recording goes now (once per match).
+fn skipped_match(app: &AppHandle, m: matches::MatchSummary) {
+    use std::sync::Mutex;
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == m.id {
+            return;
+        }
+        *last = m.id.clone();
+    }
+    let app = app.clone();
+    let _ = std::thread::Builder::new().name("auto-clip".into()).spawn(move || {
+        let Some(state) = app.try_state::<AppState>() else { return };
+        let Some((ffmpeg, _)) = state.recorder.ffmpeg_tools() else { return };
+        let Ok(work) = app.path().app_local_data_dir() else { return };
+        autoclip::drop_pieces(&m, &work, &ffmpeg);
+    });
+}
+
 /// A match's data is in: auto-clips of your multikills, names for the clips
 /// you saved during it (see autoclip.rs). Each new clip shows up in the app.
 fn auto_clip_after(app: &AppHandle, m: matches::MatchSummary) {
@@ -1111,6 +1131,10 @@ pub fn run() {
                         MatchEvent::Found(m) => {
                             auto_clip_after(&match_events, m.clone());
                             match_events.emit("match-found", m)
+                        }
+                        MatchEvent::Skipped(m) => {
+                            skipped_match(&match_events, m);
+                            Ok(())
                         }
                         MatchEvent::Status(s) => match_events.emit("matches-status", s),
                     };
