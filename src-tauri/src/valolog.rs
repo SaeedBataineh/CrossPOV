@@ -167,6 +167,73 @@ pub fn harvest(store: &Path, every_ms: u64) -> Timeline {
     kept
 }
 
+/// Where VALORANT is, by the last "Loopstate changed from X to Y" in its log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loop {
+    Menus,
+    /// Agent select.
+    Pregame,
+    /// In a match (from loading in to the end screen).
+    InGame,
+}
+
+/// The last loop state in `text`, if it has one.
+pub fn last_loop(text: &[u8]) -> Option<Loop> {
+    const LOOP: &[u8] = b"Loopstate changed from ";
+    text.split(|&b| b == b'\n').rev().find_map(|line| {
+        let line = line.trim_ascii_end();
+        find(line, LOOP)?;
+        if line.ends_with(b" to INGAME") {
+            Some(Loop::InGame)
+        } else if line.ends_with(b" to PREGAME") {
+            Some(Loop::Pregame)
+        } else if line.ends_with(b" to MENUS") {
+            Some(Loop::Menus)
+        } else {
+            None
+        }
+    })
+}
+
+/// VALORANT's current log (the one it writes while running).
+pub fn current_log() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("VALORANT").join("Saved").join("Logs").join("ShooterGame.log"))
+}
+
+/// Follows the current log as VALORANT writes it, reading only what's new
+/// each time (the whole log once), for where the game is now.
+#[derive(Debug, Default)]
+pub struct LoopReader {
+    offset: u64,
+    state: Option<Loop>,
+}
+
+impl LoopReader {
+    /// The game's loop state now, or None when the log doesn't say (yet).
+    pub fn read(&mut self, log: &Path) -> Option<Loop> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut f) = fs::File::open(log) else {
+            *self = Self::default();
+            return None;
+        };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < self.offset {
+            // Rewritten (VALORANT started again): read it from the top.
+            *self = Self::default();
+        }
+        let mut new = Vec::new();
+        if f.seek(SeekFrom::Start(self.offset)).is_ok() && f.take(len - self.offset).read_to_end(&mut new).is_ok() {
+            // Up to the last whole line; the rest is read next time.
+            let whole = new.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+            if let Some(state) = last_loop(&new[..whole]) {
+                self.state = Some(state);
+            }
+            self.offset += whole as u64;
+        }
+        self.state
+    }
+}
+
 /// On this PC's clock, when `m`'s kill and round times count from, and how
 /// that was found; None if the times kept don't have this match.
 pub fn match_zero(m: &MatchSummary, t: &Timeline) -> Option<(u64, Source)> {
@@ -199,6 +266,32 @@ pub fn match_zero(m: &MatchSummary, t: &Timeline) -> Option<(u64, Source)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follows_the_loop_state_as_the_log_grows() {
+        let dir = std::env::temp_dir().join(format!("crosspov-loop-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let log = dir.join("ShooterGame.log");
+        let mut r = LoopReader::default();
+        assert_eq!(r.read(&log), None);
+        fs::write(&log, "[2026.12.16-10.00.00:000][1]LogPlatformSessionManager: Loopstate changed from MENUS to PREGAME\n").unwrap();
+        assert_eq!(r.read(&log), Some(Loop::Pregame));
+        let mut text = fs::read_to_string(&log).unwrap();
+        text += "[2026.12.16-10.01.00:000][2]LogPlatformSessionManager: Loopstate changed from PREGAME to INGAME\n";
+        text += "[2026.12.16-10.01.01:000][3]LogCoreGameManager: Warning: RefreshPlayer invoked while loop state is not INGAME.\n";
+        text += "[2026.12.16-10.01.02:000][4]half a li";
+        fs::write(&log, &text).unwrap();
+        assert_eq!(r.read(&log), Some(Loop::InGame));
+        // Nothing new: the state stays.
+        assert_eq!(r.read(&log), Some(Loop::InGame));
+        text += "ne\n[2026.12.16-10.40.00:000][5]LogPlatformSessionManager: Loopstate changed from INGAME to MENUS\n";
+        fs::write(&log, &text).unwrap();
+        assert_eq!(r.read(&log), Some(Loop::Menus));
+        // VALORANT started again and rewrote its log.
+        fs::write(&log, "[2026.12.16-11.00.00:000][1]LogInit: started\n").unwrap();
+        assert_eq!(r.read(&log), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
     use crate::matches::MatchRound;
 
     const UTC_DAY: &str = "[2026.11.30-";

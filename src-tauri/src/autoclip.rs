@@ -1,5 +1,6 @@
-//! Auto-clips (VALORANT): while you play, the recorder also writes
-//! everything to disk in 5-minute pieces (same encoder, no extra load).
+//! Auto-clips (VALORANT): while you're in a match, the recorder also writes
+//! it to disk in 5-minute pieces (same encoder, no extra load). Menus, the
+//! lobby and agent select aren't kept, and nothing is while VALORANT is closed.
 //! When a match's data comes in, your multikills (the kill counts chosen in
 //! Settings, per round) are cut out of the pieces without re-encoding,
 //! named ("Ascent · Jett · Round 7 · 3K"), and the pieces are deleted.
@@ -42,19 +43,23 @@ const SPARE_BYTES: u64 = 2_000_000_000;
 /// Once recording, it only stops below this (its own pieces use space, and
 /// stopping mid-match would lose the rest of the match's auto-clips).
 const LAST_BYTES: u64 = 2_000_000_000;
-/// Pieces are deleted after this long even if no match data came.
-const KEEP_PIECES: Duration = Duration::from_secs(3 * 3600);
+/// Pieces are deleted after this long even if no match data came (a
+/// deathmatch, or a match the server never had). Match data comes within
+/// minutes of a match's end, and the longest matches run about an hour.
+const KEEP_PIECES: Duration = Duration::from_secs(90 * 60);
+/// Recording goes on this long after a match leaves INGAME in VALORANT's log.
+const AFTER_MATCH: Duration = Duration::from_secs(60);
 
 pub fn session_dir(work: &Path) -> PathBuf {
     work.join("session")
 }
 
 /// Where the recorder should write the pieces now, if at all: auto-clip on,
-/// playing VALORANT, and room on the drive. `recording`: it already is (then
+/// VALORANT open and in a match, and room on the drive. `recording`: it already is (then
 /// it only stops when the drive is nearly full).
 pub fn wanted_session(work: &Path, settings: &Settings, game: Option<&Game>, recording: bool) -> Option<PathBuf> {
     let valorant = game.is_some_and(|g| g.exe.eq_ignore_ascii_case(VALORANT_EXE));
-    if !(settings.auto_clip && (!settings.auto_clip_kills.is_empty() || settings.auto_clip_clutches) && valorant) {
+    if !(settings.auto_clip && (!settings.auto_clip_kills.is_empty() || settings.auto_clip_clutches) && valorant && in_match()) {
         return None;
     }
     let need = if recording { LAST_BYTES } else { needed_bytes(ffmpeg::bitrate_kbps(settings)) };
@@ -66,6 +71,27 @@ pub fn wanted_session(work: &Path, settings: &Settings, game: Option<&Game>, rec
             None
         }
         _ => Some(session_dir(work)),
+    }
+}
+
+/// Whether VALORANT is in a match now (or left one under a minute ago), by
+/// its log. When the log doesn't say, yes: better a few pieces too many
+/// than a match with no auto-clips.
+fn in_match() -> bool {
+    use crate::valolog::{current_log, Loop, LoopReader};
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static FOLLOW: Mutex<Option<(LoopReader, Option<Instant>)>> = Mutex::new(None);
+    let Some(log) = current_log() else { return true };
+    let mut follow = FOLLOW.lock().unwrap_or_else(|e| e.into_inner());
+    let (reader, last_in) = follow.get_or_insert_with(|| (LoopReader::default(), None));
+    match reader.read(&log) {
+        None => true,
+        Some(Loop::InGame) => {
+            *last_in = Some(Instant::now());
+            true
+        }
+        Some(_) => last_in.is_some_and(|t| t.elapsed() < AFTER_MATCH),
     }
 }
 
