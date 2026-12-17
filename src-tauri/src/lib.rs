@@ -27,6 +27,7 @@ mod streamers;
 mod tools;
 mod updater;
 mod valolog;
+mod waveform;
 mod win_graphics;
 #[cfg(windows)]
 mod win_audio;
@@ -863,6 +864,14 @@ async fn scrub_proxy(app: AppHandle, state: State<'_, AppState>, path: String) -
     clipserve::url_for(out).ok_or_else(|| "The player's clip server isn't running.".to_string())
 }
 
+/// The clip's sound as peaks (0..1, `waveform::BINS` across the clip) for
+/// the player's waveform. Empty when the clip has no sound.
+#[tauri::command]
+async fn audio_peaks(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<Vec<f32>, String> {
+    let (_root, clip, _info, ff, _enc) = edit_inputs(&app, &state, &path)?;
+    tauri::async_runtime::spawn_blocking(move || waveform::read(&ff, &clip)).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn reveal_clip(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<(), String> {
     let clip = clips::validate(&clip_folder(&app, &state.get()), &path)?;
@@ -1244,6 +1253,7 @@ pub fn run() {
             open_clip,
             play_clip_in_app,
             scrub_proxy,
+            audio_peaks,
             reveal_clip,
             list_audio_apps,
             list_mic_devices,

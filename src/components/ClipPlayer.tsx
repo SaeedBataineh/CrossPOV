@@ -1,15 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type RefObject } from "react";
-import { Select } from "./Select";
 import { Filmstrip } from "./Filmstrip";
 import {
-  ArrowClockwise,
-  ArrowCounterClockwise,
   BookmarkSimple,
+  Check,
   CornersIn,
   CornersOut,
   Keyboard,
-  MagnifyingGlassMinus,
-  MagnifyingGlassPlus,
   Pause,
   Play,
   Scissors,
@@ -33,8 +29,10 @@ const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
 const MIN_CUT = 0.5;
 /** Timeline sizes (CSS px). */
 const RULER_H = 22;
-const LANE_H = 16;
-const STRIP_H = 60;
+const LANE_H = 12;
+const STRIP_H = 46;
+/** The sound under the pictures. */
+const WAVE_H = 22;
 /** Pictures along the strip at most (one per keyframe up to this). */
 const MAX_THUMBS = 150;
 /** Closest zoom: this many px per second. */
@@ -50,15 +48,15 @@ const SHORTCUTS: [string, string][] = [
   [", / .", "One frame back / forward"],
   ["J / L", "Back / forward 10 s"],
   ["↑ / ↓", "Previous / next marker"],
-  ["I / O", "Cut starts / ends here"],
-  ["Home / End", "Start / end (of the cut)"],
+  ["I / O", "Trim: start / end here"],
+  ["Home / End", "Start / end (of the trim)"],
   ["B", "Bookmark this moment"],
   ["+ / −", "Zoom the timeline"],
   ["M · F", "Mute · fullscreen"],
   ["< / >", "Slower / faster"],
-  ["Enter · Shift + Enter", "Quick save · exact save (while cutting)"],
+  ["Enter", "Save the trim"],
   ["[ / ]", "Previous / next clip"],
-  ["Esc", "Stop cutting · back"],
+  ["Esc", "Undo the trim · back"],
 ];
 
 /**
@@ -79,6 +77,10 @@ export function PlayerControls({
   trim,
   onTrim,
   canTrim,
+  peaks,
+  onSave,
+  saving,
+  onKeyframes,
 }: {
   video: RefObject<HTMLVideoElement | null>;
   /** What goes fullscreen. */
@@ -95,6 +97,14 @@ export function PlayerControls({
   trim: Range | null;
   onTrim?: (r: Range | null) => void;
   canTrim?: boolean;
+  /** The clip's sound, loudest sample per slice (0..1) across the whole clip; none: no waveform. */
+  peaks?: number[] | null;
+  /** Saves the trim (shown while trimming). */
+  onSave?: () => void;
+  /** What's happening while a save runs. */
+  saving?: string | null;
+  /** The clip's keyframes, once known (a trim starting on one can be copied without re-encoding). */
+  onKeyframes?: (keys: number[]) => void;
 }) {
   const [dur, setDur] = useState(fallbackDuration > 0 ? fallbackDuration : 0);
   const [paused, setPaused] = useState(true);
@@ -120,6 +130,7 @@ export function PlayerControls({
 
   const area = useRef<HTMLDivElement>(null);
   const ruler = useRef<HTMLCanvasElement>(null);
+  const wave = useRef<HTMLCanvasElement>(null);
   const head = useRef<HTMLDivElement>(null);
   const headTip = useRef<HTMLSpanElement>(null);
   const hover = useRef<HTMLDivElement>(null);
@@ -145,7 +156,6 @@ export function PlayerControls({
   const onTrimRef = useRef(onTrim);
   onTrimRef.current = onTrim;
 
-  const minSpan = Math.max(0.5, width / MAX_PX_PER_SEC);
   const zoomed = dur > 0 && view.span < dur - 1e-6;
 
   // The seeker, for this video element.
@@ -169,6 +179,9 @@ export function PlayerControls({
     return () => ac.abort();
   }, [src]);
   useEffect(() => seeker.current?.setKeyframes(kf?.keys ?? []), [kf]);
+  const onKeyframesRef = useRef(onKeyframes);
+  onKeyframesRef.current = onKeyframes;
+  useEffect(() => onKeyframesRef.current?.(kf?.keys ?? []), [kf]);
 
   // The scrub proxy: laid over the video, shown only while dragging.
   useEffect(() => {
@@ -322,6 +335,33 @@ export function PlayerControls({
       }
     }
   }, [view, width, dur]);
+
+  // The waveform: the clip's sound under the pictures, dimmed outside a trim.
+  useLayoutEffect(() => {
+    const c = wave.current;
+    const ctx = c?.getContext("2d");
+    if (!c || !ctx || width <= 0 || !(dur > 0) || !peaks?.length) return;
+    const dpr = window.devicePixelRatio || 1;
+    c.width = Math.round(width * dpr);
+    c.height = Math.round(WAVE_H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, WAVE_H);
+    const mid = WAVE_H / 2;
+    const r = trim;
+    for (let x = 0; x < width; x += 2) {
+      const t0 = view.start + (x / width) * view.span;
+      const t1 = view.start + ((x + 2) / width) * view.span;
+      const a = Math.max(0, Math.floor((t0 / dur) * peaks.length));
+      const b = Math.min(peaks.length, Math.max(a + 1, Math.ceil((t1 / dur) * peaks.length)));
+      let v = 0;
+      for (let i = a; i < b; i++) v = Math.max(v, peaks[i]);
+      const h = Math.max(1, Math.sqrt(v) * (WAVE_H - 2));
+      const t = (t0 + t1) / 2;
+      const kept = !r || (t >= r.start && t <= r.end);
+      ctx.fillStyle = r ? (kept ? "#7cc1ff" : "rgba(255,255,255,0.12)") : "rgba(212,212,216,0.55)";
+      ctx.fillRect(x, mid - h / 2, 1.5, h);
+    }
+  }, [peaks, view, width, dur, trim]);
 
   // --- Actions --------------------------------------------------------------
 
@@ -774,103 +814,6 @@ export function PlayerControls({
           </div>
         </div>
       )}
-      <div className="pc-bar">
-        <div className="pc-left">
-          {canTrim && onTrim && (
-            <button
-              type="button"
-              className={trim ? "pc-pill on" : "pc-pill"}
-              aria-pressed={Boolean(trim)}
-              title={trim ? "Stop cutting (Esc)" : "Cut this clip (I / O)"}
-              onClick={() => (trim ? onTrim(null) : startCut())}
-            >
-              <Scissors size={16} weight="bold" aria-hidden />
-              <span>Cut</span>
-            </button>
-          )}
-          {bookmarkKey && (
-            <button type="button" className="pc-pill" onClick={bookmark} title="Bookmark this moment (B). Right-click a bookmark to remove it">
-              <BookmarkSimple size={16} weight="fill" aria-hidden />
-              <span>Bookmark</span>
-            </button>
-          )}
-        </div>
-
-        <div className="pc-centre">
-          <span className="pc-time now" ref={nowText}>0:00.00</span>
-          <button type="button" className="pc-btn skip" onClick={() => jump(now() - 5)} aria-label="Back 5 seconds" title="Back 5 s (←)">
-            <ArrowCounterClockwise size={22} weight="bold" aria-hidden />
-            <i aria-hidden="true">5</i>
-          </button>
-          <button type="button" className="pc-btn play" onClick={toggle} aria-label={paused ? "Play" : "Pause"} title={paused ? "Play (Space)" : "Pause (Space)"}>
-            {paused ? <Play size={20} weight="fill" aria-hidden /> : <Pause size={20} weight="fill" aria-hidden />}
-          </button>
-          <button type="button" className="pc-btn skip" onClick={() => jump(now() + 5)} aria-label="Forward 5 seconds" title="Forward 5 s (→)">
-            <ArrowClockwise size={22} weight="bold" aria-hidden />
-            <i aria-hidden="true">5</i>
-          </button>
-          <span className="pc-time total">{clock(dur, 2)}</span>
-        </div>
-
-        <div className="pc-right">
-          <Select
-            label="Speed"
-            className="pc-speed"
-            value={rate}
-            onChange={(v) => {
-              if (video.current) video.current.playbackRate = v;
-            }}
-            options={SPEEDS.map((s) => ({ value: s, label: `${s}×` }))}
-          />
-          <span className="pc-sound">
-            <button type="button" className="pc-btn" onClick={() => { if (video.current) video.current.muted = !video.current.muted; }} aria-label={muted ? "Unmute" : "Mute"} title="Mute (M)">
-              {sound}
-            </button>
-            <input
-              className="pc-vol"
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={muted ? 0 : volume}
-              aria-label="Volume"
-              style={{ "--vol": `${(muted ? 0 : volume) * 100}%` } as CSSProperties}
-              onChange={(e) => {
-                const v = video.current;
-                if (!v) return;
-                v.volume = Number(e.target.value);
-                v.muted = v.volume === 0;
-              }}
-            />
-          </span>
-          <span className="pc-sep" aria-hidden="true" />
-          <button type="button" className="pc-btn" disabled={!zoomed} onClick={() => zoomBy(1 / 1.6)} aria-label="Zoom out" title="Zoom out (−)">
-            <MagnifyingGlassMinus size={18} weight="bold" aria-hidden />
-          </button>
-          <button type="button" className="pc-btn" disabled={!ready || view.span <= minSpan + 1e-6} onClick={() => zoomBy(1.6)} aria-label="Zoom in" title="Zoom in (+, or Ctrl + wheel)">
-            <MagnifyingGlassPlus size={18} weight="bold" aria-hidden />
-          </button>
-          <span className="pc-help-wrap">
-            <button type="button" className={help ? "pc-btn on" : "pc-btn"} onClick={() => setHelp((h) => !h)} aria-expanded={help} aria-label="Keyboard shortcuts" title="Keyboard shortcuts">
-              <Keyboard size={18} weight="bold" aria-hidden />
-            </button>
-            {help && (
-              <div className="pc-help" role="dialog" aria-label="Keyboard shortcuts" onPointerDown={(e) => e.stopPropagation()}>
-                {SHORTCUTS.map(([k, what]) => (
-                  <div key={k}>
-                    <kbd>{k}</kbd>
-                    <span>{what}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </span>
-          <button type="button" className="pc-btn" onClick={fullscreen} aria-label="Fullscreen" title="Fullscreen (F)">
-            <CornersOut size={18} weight="bold" aria-hidden />
-          </button>
-        </div>
-      </div>
-
       <div
         className={`tl${trim ? " cutting" : ""}`}
         ref={area}
@@ -886,7 +829,6 @@ export function PlayerControls({
         aria-valuemax={Math.round(dur)}
         tabIndex={0}
       >
-        <canvas ref={ruler} className="tl-ruler" style={{ height: RULER_H }} aria-hidden="true" />
         <div className="tl-lane" style={{ height: LANE_H }}>
           {ready &&
             marks.filter(visible).map((t, i) => (
@@ -942,21 +884,26 @@ export function PlayerControls({
                   className="tl-handle start"
                   hidden={x(shownTrim?.start ?? 0) < -4}
                   onPointerDown={down("start")}
-                  aria-label={shownTrim ? `Cut start ${fine(shownTrim.start)}` : "Drag to cut the start"}
-                  title="Drag: where the cut starts (I)"
-                />
+                  aria-label={shownTrim ? `Trim start ${fine(shownTrim.start)}` : "Drag to trim the start"}
+                  title="Drag: where the trim starts (I)"
+                >
+                  {shownTrim && <span className="tl-handle-tip">{fine(shownTrim.start)}</span>}
+                </button>
                 <button
                   type="button"
                   className="tl-handle end"
                   hidden={x(shownTrim?.end ?? dur) > width + 4}
                   onPointerDown={down("end")}
-                  aria-label={shownTrim ? `Cut end ${fine(shownTrim.end)}` : "Drag to cut the end"}
-                  title="Drag: where the cut ends (O)"
-                />
+                  aria-label={shownTrim ? `Trim end ${fine(shownTrim.end)}` : "Drag to trim the end"}
+                  title="Drag: where the trim ends (O)"
+                >
+                  {shownTrim && <span className="tl-handle-tip">{fine(shownTrim.end)}</span>}
+                </button>
               </div>
             </>
           )}
         </div>
+        {peaks && peaks.length > 0 && <canvas ref={wave} className="tl-wave" style={{ height: WAVE_H }} aria-hidden="true" />}
         <div className="tl-hover" ref={hover} aria-hidden="true">
           <span ref={hoverTip} />
         </div>
@@ -978,6 +925,89 @@ export function PlayerControls({
           />
         </div>
       )}
+      <div className="pc-bar">
+        <div className="pc-left">
+          <button type="button" className="pc-btn play" onClick={toggle} aria-label={paused ? "Play" : "Pause"} title={paused ? "Play (Space)" : "Pause (Space)"}>
+            {paused ? <Play size={18} weight="fill" aria-hidden /> : <Pause size={18} weight="fill" aria-hidden />}
+          </button>
+          <span className="pc-time">
+            <span ref={nowText}>0:00.00</span>
+            <span className="total"> / {clock(dur, 2)}</span>
+          </span>
+          <span className="pc-sound">
+            <button type="button" className="pc-btn" onClick={() => { if (video.current) video.current.muted = !video.current.muted; }} aria-label={muted ? "Unmute" : "Mute"} title="Mute (M)">
+              {sound}
+            </button>
+            <input
+              className="pc-vol"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={muted ? 0 : volume}
+              aria-label="Volume"
+              style={{ "--vol": `${(muted ? 0 : volume) * 100}%` } as CSSProperties}
+              onChange={(e) => {
+                const v = video.current;
+                if (!v) return;
+                v.volume = Number(e.target.value);
+                v.muted = v.volume === 0;
+              }}
+            />
+          </span>
+          {rate !== 1 && <span className="pc-rate" title="Playback speed (< / >)">{rate}×</span>}
+        </div>
+
+        <div className="pc-right">
+          {trim ? (
+            <>
+              <span className="pc-trim" role="status">
+                <Scissors size={15} weight="bold" aria-hidden />
+                <b>Keep {fine(trim.start)} – {fine(trim.end)}</b>
+                <span>{(trim.end - trim.start).toFixed(1)} s</span>
+              </span>
+              {saving ? (
+                <span className="pc-saving" role="status">{saving}</span>
+              ) : (
+                <>
+                  <button type="button" className="pc-text-btn" onClick={() => onTrim?.(null)} title="Put the whole clip back (Esc)">Undo</button>
+                  {onSave && (
+                    <button type="button" className="pc-save" onClick={onSave} title="Save the kept part as a new clip; the original stays (Enter)">
+                      <Check size={16} weight="bold" aria-hidden />
+                      Save
+                    </button>
+                  )}
+                </>
+              )}
+            </>
+          ) : (
+            canTrim && onTrim && dur > 0 && <span className="pc-hint">Drag the edges of the timeline to trim</span>
+          )}
+          {bookmarkKey && (
+            <button type="button" className="pc-btn" onClick={bookmark} aria-label="Bookmark this moment" title="Bookmark this moment (B). Right-click a bookmark to remove it">
+              <BookmarkSimple size={18} weight="bold" aria-hidden />
+            </button>
+          )}
+          <span className="pc-help-wrap">
+            <button type="button" className={help ? "pc-btn on" : "pc-btn"} onClick={() => setHelp((h) => !h)} aria-expanded={help} aria-label="Keyboard shortcuts" title="Keyboard shortcuts">
+              <Keyboard size={18} weight="bold" aria-hidden />
+            </button>
+            {help && (
+              <div className="pc-help" role="dialog" aria-label="Keyboard shortcuts" onPointerDown={(e) => e.stopPropagation()}>
+                {SHORTCUTS.map(([k, what]) => (
+                  <div key={k}>
+                    <kbd>{k}</kbd>
+                    <span>{what}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </span>
+          <button type="button" className="pc-btn" onClick={fullscreen} aria-label="Fullscreen" title="Fullscreen (F)">
+            <CornersOut size={18} weight="bold" aria-hidden />
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

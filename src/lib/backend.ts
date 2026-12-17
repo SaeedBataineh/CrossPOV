@@ -237,6 +237,17 @@ export async function scrubProxy(path: string): Promise<string | null> {
   }
 }
 
+/** The clip's sound as peaks (0..1) across the whole clip, for the player's waveform. Null where there's none. */
+export async function audioPeaks(path: string): Promise<number[] | null> {
+  if (!isDesktop || !/\.mp4$/i.test(path)) return null;
+  try {
+    const p = await tauriInvoke<number[]>("audio_peaks", { path });
+    return p.length ? p : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A short report about what the app is doing, for problem reports. */
 export async function diagnostics(): Promise<string> {
   if (!isDesktop) return `CrossPOV website demo\n${navigator.userAgent}`;
