@@ -272,7 +272,7 @@ mod tests {
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
         let made = run([s(&["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30", "-t", "4", "-vf", "format=nv12", "-c:v", codec, "-b:v", "1M"]), vec![b.to_string_lossy().into_owned()]].concat());
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-        let made = run([s(&["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "6", "-c:a", "aac"]), vec![song.to_string_lossy().into_owned()]].concat());
+        let made = run([s(&["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "6", "-c:a", "aac", "-f", "mp4"]), vec![song.to_string_lossy().into_owned()]].concat());
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
         let info = |p: &Path| String::from_utf8_lossy(&run(vec!["-hide_banner".into(), "-i".into(), p.to_string_lossy().into_owned()]).stderr).into_owned();
         let (size, has_audio) = probe(&info(&a));
