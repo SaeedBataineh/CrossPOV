@@ -181,7 +181,9 @@ export function PlayerControls({
   useEffect(() => seeker.current?.setKeyframes(kf?.keys ?? []), [kf]);
   const onKeyframesRef = useRef(onKeyframes);
   onKeyframesRef.current = onKeyframes;
-  useEffect(() => onKeyframesRef.current?.(kf?.keys ?? []), [kf]);
+  useEffect(() => {
+    onKeyframesRef.current?.(kf?.keys ?? []);
+  }, [kf]);
 
   // The scrub proxy: laid over the video, shown only while dragging.
   useEffect(() => {

@@ -384,7 +384,9 @@ export default function Viewer({
                     peaks={peaks}
                     onSave={() => void saveCut()}
                     saving={busy}
-                    onKeyframes={(k) => (keyframes.current = k)}
+                    onKeyframes={(k) => {
+                      keyframes.current = k;
+                    }}
                   />
                   </div>
                 </>
