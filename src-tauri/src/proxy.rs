@@ -22,7 +22,7 @@ use std::{
 use crate::ffmpeg::VideoEncoder;
 
 /// Space the proxies may take (about 70 MB per minute of clip each).
-const KEEP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const KEEP_BYTES: u64 = 1024 * 1024 * 1024;
 /// Height and frame rate of a proxy: as sharp as the clip (up to 1080p);
 /// 30 fps measured as smooth to drag as 60 at half the size.
 const HEIGHT: u32 = 1080;

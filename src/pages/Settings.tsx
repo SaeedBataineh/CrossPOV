@@ -381,7 +381,7 @@ function GeneralSettings({ settings, onSaved, section }: { settings: S; onSaved:
             </Row>
           )}
           {draft.autoClip && (
-            <p className="note">While you play, CrossPOV also keeps the match on disk (about {Math.round(estimateClipMb({ ...draft, bufferSeconds: 60 }) * 30 / 1000)} GB for 30 minutes at your quality setting), cuts your multikills{draft.autoClipClutches ? " and clutches" : ""} out once the match's data is in, then deletes the rest. Needs your Riot ID in Matches, and about {Math.round(((targetMbps(draft) * 1000 + 320) / 8 * 2700 + 2e6) / 1e6)} GB free to start.</p>
+            <p className="note">While you’re in a VALORANT match (never in menus, or when VALORANT is closed), CrossPOV also keeps that match on disk (about {Math.round(estimateClipMb({ ...draft, bufferSeconds: 60 }) * 30 / 1000)} GB for 30 minutes at your quality setting), cuts your multikills{draft.autoClipClutches ? " and clutches" : ""} out once the match's data is in, then deletes the rest. Needs your Riot ID in Matches, and about {Math.round(((targetMbps(draft) * 1000 + 320) / 8 * 2700 + 2e6) / 1e6)} GB free to start.</p>
           )}
         </Panel>
         </>
