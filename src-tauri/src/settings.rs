@@ -166,6 +166,9 @@ pub struct Settings {
     /// VALORANT: also auto-clip your clutches (last alive vs 2+, or one of
     /// two alive vs 4 or 5).
     pub auto_clip_clutches: bool,
+    /// Auto-clips are re-encoded to H.265 once no game is open: about half
+    /// the size, same look. Off by default.
+    pub shrink_auto_clips: bool,
     /// Clutches (yours and teammates' POVs): only rounds your team won.
     pub clutch_won_only: bool,
     /// Clutches (yours and teammates' POVs): which sizes to clip, as labels
@@ -254,6 +257,7 @@ impl Default for Settings {
             auto_clip: true,
             auto_clip_kills: vec![3, 4, 5],
             auto_clip_clutches: true,
+            shrink_auto_clips: false,
             clutch_won_only: true,
             clutch_sizes: CLUTCH_SIZES.iter().map(|s| s.to_string()).collect(),
             storage_limit_gb: 50,

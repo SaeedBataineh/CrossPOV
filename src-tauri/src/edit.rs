@@ -86,6 +86,32 @@ pub fn trim_args(input: &Path, out: &Path, start: f64, end: f64, exact: bool, en
     a
 }
 
+/// A smaller H.265 copy of a whole clip that looks the same (an auto-clip
+/// is cut straight from the recording at its bitrate). `kbps`: the clip's
+/// recording bitrate; encoders without a quality mode get about half of it.
+/// The sound is copied as is.
+pub fn shrink_args(input: &Path, out: &Path, enc: VideoEncoder, kbps: u32, hw: bool) -> Vec<String> {
+    let mut a = Vec::new();
+    input_args(&mut a, input, 0.0, hw);
+    push(&mut a, &["-map", "0:v:0", "-map", "0:a?"]);
+    match enc {
+        // A constant quality a little above the cuts' (17): still
+        // transparent at gameplay bitrates, and H.265 needs far fewer bits.
+        VideoEncoder::Nvenc => push(&mut a, &["-c:v", enc.hevc_codec(), "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "22", "-b:v", "0", "-pix_fmt", "yuv420p"]),
+        VideoEncoder::Amf => push(&mut a, &["-c:v", enc.hevc_codec(), "-quality", "balanced", "-rc", "cqp", "-qp_i", "21", "-qp_p", "23", "-pix_fmt", "yuv420p"]),
+        _ => a.extend(encode_args(enc, Some((kbps / 2).max(4_000)), true)),
+    }
+    push(&mut a, &["-c:a", "copy"]);
+    // `out` is a temporary name: the format follows the clip's own.
+    if input.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) {
+        push(&mut a, &["-tag:v", "hvc1", "-movflags", "+faststart", "-f", "mp4"]);
+    } else {
+        push(&mut a, &["-f", "matroska"]);
+    }
+    a.push(out.to_string_lossy().into_owned());
+    a
+}
+
 /// Video bitrate (kbit/s) and height for a Discord copy of `duration` seconds,
 /// or None when it's too long to look decent under the limit.
 pub fn discord_plan(duration: f64) -> Option<(u32, u32)> {
@@ -204,6 +230,14 @@ mod tests {
 
     /// A real frame out of a real file, with real FFmpeg, as a full-size PNG.
     /// Skipped without FFmpeg.
+    #[test]
+    fn shrinking_makes_h265_and_copies_the_sound() {
+        let a = joined(&shrink_args(Path::new("in.mp4"), Path::new("in.mp4.part"), VideoEncoder::Nvenc, 42_000, true));
+        assert!(a.contains("-hwaccel d3d11va") && a.contains("-c:v hevc_nvenc") && a.contains("-cq 22") && a.contains("-c:a copy") && a.contains("-tag:v hvc1"), "{a}");
+        let a = joined(&shrink_args(Path::new("in.mkv"), Path::new("in.mkv.part"), VideoEncoder::Qsv, 42_000, false));
+        assert!(a.contains("-b:v 21000k") && !a.contains("hvc1") && !a.contains("hwaccel") && a.contains("-f matroska"), "{a}");
+    }
+
     #[test]
     fn saves_a_full_size_frame() {
         let Some(ff) = crate::ffmpeg::locate() else {

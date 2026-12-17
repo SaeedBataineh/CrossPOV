@@ -112,6 +112,26 @@ fn clean_up_in_background(base: PathBuf) {
     });
 }
 
+/// A deathmatch or skirmish ended: its auto-clip recording goes now (once per match).
+fn skipped_match(app: &AppHandle, m: matches::MatchSummary) {
+    use std::sync::Mutex;
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == m.id {
+            return;
+        }
+        *last = m.id.clone();
+    }
+    let app = app.clone();
+    let _ = std::thread::Builder::new().name("auto-clip".into()).spawn(move || {
+        let Some(state) = app.try_state::<AppState>() else { return };
+        let Some((ffmpeg, _)) = state.recorder.ffmpeg_tools() else { return };
+        let Ok(work) = app.path().app_local_data_dir() else { return };
+        autoclip::drop_pieces(&m, &work, &ffmpeg);
+    });
+}
+
 /// A match's data is in: auto-clips of your multikills, names for the clips
 /// you saved during it (see autoclip.rs). Each new clip shows up in the app.
 fn auto_clip_after(app: &AppHandle, m: matches::MatchSummary) {
@@ -119,7 +139,7 @@ fn auto_clip_after(app: &AppHandle, m: matches::MatchSummary) {
     let _ = std::thread::Builder::new().name("auto-clip".into()).spawn(move || {
         let Some(state) = app.try_state::<AppState>() else { return };
         let settings = state.get();
-        let Some((ffmpeg, _)) = state.recorder.ffmpeg_tools() else { return };
+        let Some((ffmpeg, detected)) = state.recorder.ffmpeg_tools() else { return };
         let (Ok(work), root) = (app.path().app_local_data_dir(), clip_folder(&app, &settings)) else { return };
         let made = autoclip::after_match(&m, &settings, &work, &root, &ffmpeg);
         for clip in &made {
@@ -131,6 +151,25 @@ fn auto_clip_after(app: &AppHandle, m: matches::MatchSummary) {
         }
         // Your hotkey clips may have new names now.
         let _ = app.emit("clips-changed", ());
+        if settings.shrink_auto_clips && !made.is_empty() {
+            // Re-encoding uses the graphics card: wait until no game is open.
+            while state.recorder.in_game() {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+            let enc = ffmpeg::resolve_encoder(settings.encoder, detected);
+            let kbps = ffmpeg::bitrate_kbps(&settings);
+            let mut saved = 0;
+            for clip in &made {
+                match autoclip::shrink_in_place(&ffmpeg, std::path::Path::new(&clip.path), enc, kbps) {
+                    Ok(n) => saved += n,
+                    Err(e) => trail(&format!("auto-clip: kept {} as it was ({e})", clip.name)),
+                }
+            }
+            if saved > 0 {
+                trail(&format!("auto-clip: shrank {} auto-clips by {:.0} MB", made.len(), saved as f64 / 1e6));
+                let _ = app.emit("clips-changed", ());
+            }
+        }
     });
 }
 
@@ -1111,6 +1150,10 @@ pub fn run() {
                         MatchEvent::Found(m) => {
                             auto_clip_after(&match_events, m.clone());
                             match_events.emit("match-found", m)
+                        }
+                        MatchEvent::Skipped(m) => {
+                            skipped_match(&match_events, m);
+                            Ok(())
                         }
                         MatchEvent::Status(s) => match_events.emit("matches-status", s),
                     };

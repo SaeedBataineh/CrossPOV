@@ -380,6 +380,11 @@ function GeneralSettings({ settings, onSaved, section }: { settings: S; onSaved:
               <Toggle label="Only clutches you win" checked={draft.clutchWonOnly} onChange={(v) => set("clutchWonOnly", v)} />
             </Row>
           )}
+          {draft.autoClip && draft.codec === "h264" && (
+            <Row label="Smaller auto-clips" help="re-encoded to H.265 after you close the game: about half the size, same look">
+              <Toggle label="Smaller auto-clips" checked={draft.shrinkAutoClips} onChange={(v) => set("shrinkAutoClips", v)} />
+            </Row>
+          )}
           {draft.autoClip && (
             <p className="note">While you’re in a VALORANT match (never in menus, or when VALORANT is closed), CrossPOV also keeps that match on disk (about {Math.round(estimateClipMb({ ...draft, bufferSeconds: 60 }) * 30 / 1000)} GB for 30 minutes at your quality setting), cuts your multikills{draft.autoClipClutches ? " and clutches" : ""} out once the match's data is in, then deletes the rest. Needs your Riot ID in Matches, and about {Math.round(((targetMbps(draft) * 1000 + 320) / 8 * 2700 + 2e6) / 1e6)} GB free to start.</p>
           )}

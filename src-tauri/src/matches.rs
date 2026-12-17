@@ -318,6 +318,8 @@ pub type MatchListener = Box<dyn Fn(MatchEvent) + Send + Sync>;
 
 pub enum MatchEvent {
     Found(MatchSummary),
+    /// The latest match is one that's never clipped (its recording can go).
+    Skipped(MatchSummary),
     Status(MatchesStatus),
 }
 
@@ -400,6 +402,7 @@ impl MatchWatcher {
         (self.listener)(MatchEvent::Status(status));
         let mut m = result?;
         if is_skipped(&m) {
+            (self.listener)(MatchEvent::Skipped(m));
             return Ok(None);
         }
         if !self.store.has(&m.id) {
