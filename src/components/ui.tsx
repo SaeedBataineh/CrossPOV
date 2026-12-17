@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { appIcon, clipVideoSrc, copyForDiscord, isDesktop, killsLabel, shownMs, thumbSrc, type ClipInfo } from "../lib/backend";
+import { appIcon, clipVideoSrc, isDesktop, killsLabel, shownMs, thumbSrc, type ClipInfo } from "../lib/backend";
 import { Check, Clock, FolderOpen, GameController, Info, PencilSimple, Play, Star, Trash, Warning, WarningCircle } from "@phosphor-icons/react";
 import { openContextMenu, type MenuItem } from "./ContextMenu";
 import { promptDialog } from "./Dialog";
 import { customTitle, setTitle, useTitles } from "../lib/titles";
 import { toggleFavourite, useFavourites } from "../lib/favourites";
 import { BrandLogo, brandFor } from "./Brand";
-import { siDiscord } from "simple-icons";
 import { TwitchIcon } from "./Icons";
 import { Select } from "./Select";
 import { AgentIcon, hasAgentArt, mapArt } from "./ValorantArt";
@@ -217,30 +216,24 @@ function picture(c: ClipInfo): string | null {
   return thumbSrc(c.thumb) ?? mapArt(c.map);
 }
 
-function Half({ clip }: { clip: ClipInfo }) {
-  const src = picture(clip);
-  return <span className={isTheirs(clip) ? "half theirs" : "half"}>{src && <img src={src} alt="" loading="lazy" decoding="async" />}</span>;
+/** A clip's picture; a missing or broken file shows a play mark instead of a broken-image icon. */
+function Thumb({ src }: { src: string | null | undefined }) {
+  const [broken, setBroken] = useState(false);
+  useEffect(() => setBroken(false), [src]);
+  if (!src || broken) return <Play size={26} weight="fill" color="rgba(255,255,255,0.55)" aria-hidden />;
+  return <img src={src} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />;
 }
 
-/** Copies a Discord-sized version of the whole clip to the clipboard. True when it worked. */
-export async function copyClipForDiscord(c: ClipInfo, notify: (text: string, tone: "good" | "bad" | "info") => void): Promise<boolean> {
-  try {
-    notify("Making a Discord-sized copy…", "info");
-    const bytes = await copyForDiscord(c.path, 0, c.durationSec ?? 0);
-    notify(`Copied (${formatSize(bytes)}). Paste it into Discord with Ctrl+V.`, "good");
-    return true;
-  } catch (err) {
-    notify(String(err), "bad");
-    return false;
-  }
+function Half({ clip }: { clip: ClipInfo }) {
+  return <span className={isTheirs(clip) ? "half theirs" : "half"}><Thumb src={picture(clip)} /></span>;
 }
 
 /**
  * A clip in a grid. The picture opens it; with `other` (the other side of the
  * same fight) the picture is split: YOU on the left, THEM on the right.
- * Star it, tick it to select several, or copy it for Discord.
+ * Star it or tick it to select several.
  */
-export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDelete, selected, onSelect, notify }: {
+export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDelete, selected, onSelect }: {
   clip: ClipInfo;
   other?: ClipInfo;
   title?: string;
@@ -251,21 +244,12 @@ export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDele
   /** Selection (Clips page): ticked or not, and how to toggle it. */
   selected?: boolean;
   onSelect?: () => void;
-  /** Shows "Copy for Discord" when given. */
+  /** Unused; kept so callers don't change. */
   notify?: (text: string, tone: "good" | "bad" | "info") => void;
 }) {
   const favs = useFavourites();
   const fav = favs.has(clip.path);
   const titles = useTitles();
-  /** Copy for Discord: working, then a check for a moment once it's on the clipboard. */
-  const [copy, setCopy] = useState<"idle" | "busy" | "done">("idle");
-  async function copyIt() {
-    if (!notify || copy === "busy") return;
-    setCopy("busy");
-    const ok = await copyClipForDiscord(clip, notify);
-    setCopy(ok ? "done" : "idle");
-    if (ok) setTimeout(() => setCopy("idle"), 1600);
-  }
   const src = picture(clip);
   const t = titles[clip.path] ?? title ?? cardTitle(clip);
   /** Renaming in place: the pencil (or a double-click) turns the title into a text box. */
@@ -298,7 +282,6 @@ export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDele
     const items: MenuItem[] = [
       { label: "Open", icon: <Play size={15} weight="fill" />, run: onPlay },
       ...(onReveal ? [{ label: "Show in folder", icon: <FolderOpen size={15} />, run: onReveal }] : []),
-      ...(notify && isDesktop ? [{ label: "Copy for Discord", icon: <BrandLogo icon={siDiscord} size={15} />, run: () => void copyIt() }] : []),
       { label: fav ? "Remove from favourites" : "Add to favourites", icon: <Star size={15} weight={fav ? "fill" : "regular"} />, run: () => toggleFavourite(clip.path), separator: true },
       { label: "Rename", icon: <PencilSimple size={15} />, run: () => setEditing(true) },
       ...(onDelete ? [{ label: "Delete", icon: <Trash size={15} />, run: onDelete, danger: true, separator: true }] : []),
@@ -321,10 +304,8 @@ export function GalleryCard({ clip, other, title, meta, onPlay, onReveal, onDele
               <Half clip={mine!} />
               <Half clip={theirs!} />
             </>
-          ) : src ? (
-            <img src={src} alt="" loading="lazy" decoding="async" />
           ) : (
-            <Play size={26} weight="fill" color="rgba(255,255,255,0.55)" aria-hidden />
+            <Thumb src={src} />
           )}
           {preview && <video className="gpreview" src={preview} muted autoPlay loop playsInline aria-hidden="true" onLoadedMetadata={(e) => { const v = e.currentTarget; if (v.duration > 8) v.currentTime = v.duration * 0.3; }} />}
           {!preview && <span className="hover-play" aria-hidden="true"><Play size={20} weight="fill" /></span>}

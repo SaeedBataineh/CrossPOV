@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Select } from "../components/Select";
-import { ArrowsClockwise, GearSix, Play, Sword, User } from "@phosphor-icons/react";
+import { ArrowsClockwise, Check, GearSix, Play, Sword, User } from "@phosphor-icons/react";
 import { TwitchTabIcon } from "../components/Icons";
 import { MatchCard, type Show } from "../components/MatchCard";
 import { SegmentedControl, type Segment } from "../components/SegmentedControl";
@@ -27,8 +27,10 @@ import {
 } from "../lib/backend";
 import { findPairs, matchOf } from "../lib/pairs";
 import { REGIONS, type Settings } from "../lib/settings";
+import type { Section as SettingsSection } from "./Settings";
 import type { useMatches } from "../lib/useMatches";
-import { formatDuration, timeAgo, type useRecorder } from "../lib/useRecorder";
+import { formatDuration, formatSize, timeAgo, type useRecorder } from "../lib/useRecorder";
+import { friendlyError } from "../lib/errors";
 
 /** One stream the scoreboard scanner found in this match: the user picks which player it was. */
 function Suggestion({ match, riotId, s, onAdded }: { match: MatchSummary; riotId: string; s: SuggestedStreamer; onAdded: (m: MatchStreamers) => void }) {
@@ -45,7 +47,7 @@ function Suggestion({ match, riotId, s, onAdded }: { match: MatchSummary; riotId
     try {
       onAdded(await addStreamerChannel(match.id, puuid, s.login, s.delaySec));
     } catch (err) {
-      setError(String(err));
+      setError(friendlyError(err));
     } finally {
       setBusy(false);
     }
@@ -83,7 +85,7 @@ function AddChannel({ match, riotId, onAdded }: { match: MatchSummary; riotId: s
       setChannel("");
       setOpen(false);
     } catch (err) {
-      setError(String(err));
+      setError(friendlyError(err));
     } finally {
       setBusy(false);
     }
@@ -171,7 +173,7 @@ export default function Home({
   matchesState: ReturnType<typeof useMatches>;
   recorder: ReturnType<typeof useRecorder>;
   query: string;
-  onNavigate: (p: Page) => void;
+  onNavigate: (p: Page, section?: SettingsSection) => void;
   onOpen: (c: ClipInfo) => void;
 }) {
   const { matches, status, checking, checkNow, streamers, putStreamers, checkStreamers } = matchesState;
@@ -222,14 +224,14 @@ export default function Home({
 
   return (
     <section className="page wide" aria-label="Home">
-      {status && !status.configured && isDesktop && (
+      {status && !status.configured && isDesktop && matches.length > 0 && (
         <Notice tone="warn">
-          Add your Riot ID in Settings so CrossPOV can find your matches.{" "}
-          <button type="button" className="linkish" onClick={() => onNavigate("settings")}>Open Settings</button>
+          Add your Riot ID so CrossPOV can find your matches and the streamers in them.{" "}
+          <button type="button" className="linkish" onClick={() => onNavigate("settings", "account")}>Add Riot ID</button>
         </Notice>
       )}
-      {status?.error && status.configured && <Notice tone="bad">{status.error}</Notice>}
-      {recheckError && <Notice tone="bad">{recheckError}</Notice>}
+      {status?.error && status.configured && <Notice tone="bad">{friendlyError(status.error)}</Notice>}
+      {recheckError && <Notice tone="bad">{friendlyError(recheckError)}</Notice>}
 
       <div className="grid items-start gap-5 min-[1280px]:grid-cols-[minmax(0,1fr)_320px]">
       <div className="flex min-w-0 flex-col gap-4">
@@ -291,27 +293,60 @@ export default function Home({
             ),
           )}
         </div>
-      ) : (
+      ) : matches.length || !isDesktop ? (
         <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-white/[0.08] bg-zinc-900/40 px-6 py-16 text-center">
           <b className="text-[17px] font-semibold tracking-[-0.02em] text-white">{matches.length ? "Nothing matches" : "No matches yet"}</b>
-          <span className="max-w-sm text-[13.5px] text-zinc-400">
-            {matches.length
-              ? "Try another search or tab."
-              : settings.riotId
-                ? "Play a match. It shows up a minute or two after it ends."
-                : "Add your Riot ID in Settings first."}
-          </span>
+          <span className="max-w-sm text-[13.5px] text-zinc-400">{matches.length ? "Try another search or tab." : "Play a match. It shows up a minute or two after it ends."}</span>
         </div>
+      ) : (
+        <Welcome settings={settings} onRiotId={() => onNavigate("settings", "account")} />
       )}
       </div>
 
       <aside className="sticky top-0 hidden flex-col gap-4 min-[1280px]:flex" aria-label="Overview">
         {matches.length > 0 && <Summary matches={matches} clips={clips} streamers={streamers} />}
-        <RecorderCard status={recorder.status} settings={settings} onSaving={() => recorder.notify("Saving clip…", "info")} onSettings={() => onNavigate("settings")} />
+        <RecorderCard status={recorder.status} settings={settings} clips={clips} onSaving={() => recorder.notify("Saving clip…", "info")} onSettings={() => onNavigate("settings")} onClipSettings={() => onNavigate("settings", "account")} />
         <RecentClips clips={clips} onOpen={onOpen} onAll={() => onNavigate("clips")} />
       </aside>
       </div>
     </section>
+  );
+}
+
+// ---------- First run ----------
+
+/** Before the first match: what CrossPOV does, and the one thing to set up. */
+function Welcome({ settings, onRiotId }: { settings: Settings; onRiotId: () => void }) {
+  const step = "flex gap-3 text-left";
+  const num = "grid size-6 shrink-0 place-items-center rounded-full bg-white/[0.08] text-[12px] font-semibold text-white";
+  return (
+    <div className="flex flex-col gap-5 rounded-2xl border border-white/[0.06] bg-zinc-900/60 px-6 py-7">
+      <div>
+        <b className="text-[19px] font-semibold tracking-[-0.02em] text-white">Welcome to CrossPOV</b>
+        <p className="m-0 mt-1 max-w-xl text-[13.5px] text-zinc-400">
+          CrossPOV records your games, clips your best moments, and finds streamers you played with or against, so you can watch the same fight from their side.
+        </p>
+      </div>
+      <ol className="m-0 flex list-none flex-col gap-3 p-0 text-[13.5px] text-zinc-300">
+        <li className={step}>
+          <span className={num}>{settings.riotId ? <Check size={13} weight="bold" aria-label="Done" /> : "1"}</span>
+          <span>
+            {settings.riotId ? <>Riot ID added: <b className="text-white">{settings.riotId}</b></> : <>Add your Riot ID so CrossPOV can find your matches.</>}{" "}
+            {!settings.riotId && <button type="button" className="btn primary sm-btn ml-1" onClick={onRiotId}>Add Riot ID</button>}
+          </span>
+        </li>
+        <li className={step}>
+          <span className={num}>2</span>
+          <span>Play VALORANT. Recording starts by itself, and your multikills and clutches get clipped for you.</span>
+        </li>
+        <li className={step}>
+          <span className={num}>3</span>
+          <span>
+            Press <Keycap>{settings.hotkey}</Keycap> any time to save the last {settings.bufferSeconds} seconds. Your matches show up here a minute or two after they end, with any streamers who were in them.
+          </span>
+        </li>
+      </ol>
+    </div>
   );
 }
 
@@ -374,12 +409,15 @@ function Summary({ matches, clips, streamers }: { matches: MatchSummary[]; clips
 const card = "rounded-2xl border border-white/[0.06] bg-zinc-900/80 p-4 shadow-[0_12px_32px_-22px_rgba(0,0,0,0.8)]";
 
 /** The recorder: what it's doing, the hotkey, and Save clip while recording. */
-function RecorderCard({ status, settings, onSaving, onSettings }: { status: RecorderStatus | null; settings: Settings; onSaving: () => void; onSettings: () => void }) {
+function RecorderCard({ status, settings, clips, onSaving, onSettings, onClipSettings }: { status: RecorderStatus | null; settings: Settings; clips: ClipInfo[]; onSaving: () => void; onSettings: () => void; onClipSettings: () => void }) {
   const state = status?.state;
   const recording = state === "recording";
   const bad = state === "error" || state === "noFfmpeg";
   const line = !isDesktop ? "Recording works in the Windows app" : recording ? `Recording${status?.game?.name ? ` ${status.game.name}` : ""}` : bad ? "Recorder stopped" : state === "waiting" ? "Waiting for a game" : "Starting…";
-  const dot = !isDesktop ? "bg-zinc-500" : recording ? "bg-[#FF453A]" : bad ? "bg-[#FFD60A]" : "bg-[#30D158]";
+  const dot = !isDesktop ? "bg-zinc-500" : recording ? "bg-[#FF453A]" : bad ? "bg-[#FFD60A]" : "bg-zinc-500";
+  const used = clips.reduce((n, c) => n + c.sizeBytes, 0);
+  const limit = settings.storageLimitGb * 1024 ** 3;
+  const pct = limit ? Math.min(100, (used / limit) * 100) : 0;
   return (
     <section className={card} aria-label="Recorder">
       <div className="flex items-center justify-between gap-2">
@@ -392,9 +430,35 @@ function RecorderCard({ status, settings, onSaving, onSettings }: { status: Reco
         <span className={`size-2 shrink-0 rounded-full ${dot}`} aria-hidden />
         <span className="min-w-0 truncate">{line}</span>
       </p>
+      {isDesktop && bad && (
+        <p className="m-0 mt-2 text-[12.5px] text-zinc-300">
+          {friendlyError(status?.message || "Something stopped the recorder.")}{" "}
+          <button type="button" className="linkish" onClick={onSettings}>Recording settings</button>
+        </p>
+      )}
+      {isDesktop && state === "waiting" && <p className="m-0 mt-1 text-[12.5px] text-zinc-400">Recording starts by itself when you open a game.</p>}
       <p className="m-0 mt-3 flex flex-wrap items-center gap-1.5 text-[13px] text-zinc-400">
-        Press <Keycap>{settings.hotkey}</Keycap> to save the last <span className="tabular-nums text-zinc-200">{settings.bufferSeconds} s</span>
+        Press <Keycap>{settings.hotkey}</Keycap> to save the last <span className="tabular-nums text-zinc-200">{settings.bufferSeconds} s</span>, even while you play
       </p>
+      {isDesktop && clips.length > 0 && (
+        <div className="mt-3">
+          <div className="flex items-center justify-between text-[12.5px] text-zinc-400">
+            <span>Space for clips</span>
+            <span className={`tabular-nums ${pct > 90 ? "text-[#e0b84c]" : "text-zinc-300"}`}>{formatSize(used)}{limit ? ` of ${settings.storageLimitGb} GB` : ""}</span>
+          </div>
+          {limit > 0 && (
+            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.06]" aria-hidden>
+              <div className={`h-full rounded-full ${pct > 90 ? "bg-[#e0b84c]" : "bg-zinc-400"}`} style={{ width: `${pct}%` }} />
+            </div>
+          )}
+          {pct > 90 && (
+            <p className="m-0 mt-1.5 text-[12px] text-[#e0b84c]">
+              Nearly full: your oldest clips get deleted to make room.{" "}
+              <button type="button" className="linkish" onClick={onClipSettings}>Change the limit</button>
+            </p>
+          )}
+        </div>
+      )}
       {recording && (
         <button
           type="button"

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { onUpdateStatus, retryUpdate, updateStatus, type UpdateStatus } from "../lib/backend";
 import { Logo } from "./Icons";
+import { friendlyError } from "../lib/errors";
+
 
 const mb = (n: number) => `${(n / 1024 ** 2).toFixed(1)} MB`;
 
@@ -69,10 +71,19 @@ export function useUpdateStatus(): UpdateStatus | null {
  * the check couldn't reach the internet).
  */
 export function UpdateGate({ status }: { status: UpdateStatus | null }) {
+  // A slow check says so, instead of looking stuck.
+  const [slow, setSlow] = useState(false);
+  const checking = status?.state === "checking";
+  useEffect(() => {
+    setSlow(false);
+    if (!checking) return;
+    const t = window.setTimeout(() => setSlow(true), 5000);
+    return () => window.clearTimeout(t);
+  }, [checking]);
   if (!status || status.state === "upToDate" || status.state === "waiting") return null;
 
   let title = "Checking for updates…";
-  let detail = "This only takes a moment.";
+  let detail = slow ? "Still checking. If your internet is slow, CrossPOV opens by itself in a few seconds." : "This only takes a moment.";
   let pct: number | null = null;
   if (status.state === "downloading") {
     title = `Updating to v${status.version}`;
@@ -84,7 +95,7 @@ export function UpdateGate({ status }: { status: UpdateStatus | null }) {
     pct = 100;
   } else if (status.state === "failed") {
     title = status.version ? `Couldn't install v${status.version}` : "Couldn't update CrossPOV";
-    detail = status.message;
+    detail = friendlyError(status.message);
   }
 
   return (

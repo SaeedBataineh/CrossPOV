@@ -1,11 +1,12 @@
 import { ArrowUpRight } from "@phosphor-icons/react";
+import type { Section as SettingsSection } from "./Settings";
 import type { Page } from "../components/Sidebar";
 import { Avatar, Notice } from "../components/ui";
 import { findMe, isDesktop, type ClipInfo } from "../lib/backend";
 import { allStreamers, progress, streamerLabel } from "../lib/matchInfo";
 import type { Settings } from "../lib/settings";
 import { matchTimeAgo, type useMatches } from "../lib/useMatches";
-import type { useRecorder } from "../lib/useRecorder";
+import { timeAgo, type useRecorder } from "../lib/useRecorder";
 
 export default function Streamers({
   settings,
@@ -17,7 +18,7 @@ export default function Streamers({
   settings: Settings;
   recorder: ReturnType<typeof useRecorder>;
   matchesState: ReturnType<typeof useMatches>;
-  onNavigate: (p: Page) => void;
+  onNavigate: (p: Page, section?: SettingsSection) => void;
   onOpen: (c: ClipInfo) => void;
 }) {
   const { matches, streamers } = matchesState;
@@ -38,8 +39,14 @@ export default function Streamers({
     <section className="page" aria-label="Streamers">
       <div className="tabs-row plain">
         <p className="muted" style={{ margin: 0 }}>Everyone who was live in your matches, and how their side is coming along.</p>
-        <button type="button" className="btn quiet sm-btn" onClick={() => onNavigate("settings")}>Streamer clip settings</button>
+        <button type="button" className="btn quiet sm-btn" onClick={() => onNavigate("settings", "streamers")}>Streamer clip settings</button>
       </div>
+      {isDesktop && (
+        <p className="muted small" style={{ margin: 0 }}>
+          Played with a streamer who isn't listed? Find the match on Home and use <b>Add a streamer we missed</b> on that match.{" "}
+          <button type="button" className="linkish" onClick={() => onNavigate("home")}>Go to Home</button>
+        </p>
+      )}
       {nothingToClip && <Notice tone="warn">Every kind of streamer clip is turned off in Settings, so nothing will be downloaded.</Notice>}
       {!settings.streamerAuto && <Notice tone="warn">Auto-clipping streamers is off in Settings.</Notice>}
 
@@ -59,12 +66,12 @@ export default function Streamers({
             const pct = p.status === "working" && !p.checking && !mate ? progress(p) : null;
             const clip = firstClip(matchId, [p.channel.login, p.channel.displayName]);
             return (
-              // The whole row opens their channel (the name's link stretches over it); Watch sits on top.
-              <div key={`${matchId}-${p.puuid}`} className="table-row link-row" role="row" title={`Open ${p.channel.displayName} on Twitch`}>
+              // Only the name opens their channel, so a stray click on the row doesn't leave the app.
+              <div key={`${matchId}-${p.puuid}`} className="table-row" role="row">
                 <span role="cell" className="row" style={{ gap: 12, minWidth: 0 }}>
                   <Avatar name={p.channel.displayName} avatar={p.channel.avatar} agent={who?.agent} size={36} />
                   <span className="stack" style={{ gap: 2, minWidth: 0 }}>
-                    <a className="stretch" href={`https://www.twitch.tv/${p.channel.login}`} target="_blank" rel="noreferrer"><b className="ellipsis">{p.channel.displayName}</b><ArrowUpRight size={13} weight="bold" className="out" aria-hidden /></a>
+                    <a className="row" style={{ gap: 4, minWidth: 0 }} href={`https://www.twitch.tv/${p.channel.login}`} target="_blank" rel="noreferrer" title={`Open ${p.channel.displayName} on Twitch`}><b className="ellipsis">{p.channel.displayName}</b><ArrowUpRight size={13} weight="bold" className="out" aria-hidden /></a>
                     <span className="muted small ellipsis">{["Twitch", mate ? "Teammate" : me && who ? "Enemy" : null, who?.agent].filter(Boolean).join(" · ")}</span>
                   </span>
                 </span>
@@ -85,7 +92,7 @@ export default function Streamers({
           <b>No streamers yet</b>
           <span>
             {isDesktop
-              ? "When someone in your match was streaming, they show up here and their clips download after the match."
+              ? `When someone in your match was streaming, they show up here and their clips download after the match.${matchesState.status?.lastCheckMs ? ` Last checked for new matches ${timeAgo(matchesState.status.lastCheckMs)}.` : ""}`
               : "The website demo can't download clips. Try a match lookup on the Home page."}
           </span>
         </div>

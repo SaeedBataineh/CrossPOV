@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { CaretDown, Clock, SpinnerGap } from "@phosphor-icons/react";
-import { findMe, type ClipInfo, type MatchPlayer, type MatchStreamers, type MatchSummary, type WebStreamer } from "../lib/backend";
+import { findMe, isDesktop, revealClip, type ClipInfo, type MatchPlayer, type MatchStreamers, type MatchSummary, type WebStreamer } from "../lib/backend";
 import { progress, result, streamerLabel } from "../lib/matchInfo";
 import type { Pair } from "../lib/pairs";
 import { matchTimeAgo } from "../lib/useMatches";
@@ -222,7 +222,7 @@ export function MatchCard({
       const p = pairOf(c);
       if (p) paired.add(p.mine.path);
       saved++;
-      tiles.push(<GalleryCard key={c.path} clip={c} other={p?.mine} title={title} meta={cardMeta(c, f.name)} notify={notify} onPlay={() => onOpen(c)} onDelete={onDelete && (() => onDelete(c))} />);
+      tiles.push(<GalleryCard key={c.path} clip={c} other={p?.mine} title={title} meta={cardMeta(c, f.name)} notify={notify} onPlay={() => onOpen(c)} onReveal={isDesktop ? () => void revealClip(c.path).catch(() => {}) : undefined} onDelete={onDelete && (() => onDelete(c))} />);
     }
   } else {
     for (const c of myClips) {
@@ -230,14 +230,14 @@ export function MatchCard({
       if (!p) continue;
       paired.add(c.path);
       saved++;
-      tiles.push(<GalleryCard key={c.path} clip={c} other={p.theirs} title={cardTitle(c)} meta={cardMeta(c, p.theirs.streamer ?? "Both sides")} notify={notify} onPlay={() => onOpen(c)} onDelete={onDelete && (() => onDelete(c))} />);
+      tiles.push(<GalleryCard key={c.path} clip={c} other={p.theirs} title={cardTitle(c)} meta={cardMeta(c, p.theirs.streamer ?? "Both sides")} notify={notify} onPlay={() => onOpen(c)} onReveal={isDesktop ? () => void revealClip(c.path).catch(() => {}) : undefined} onDelete={onDelete && (() => onDelete(c))} />);
     }
   }
   for (const c of myClips) {
     if (paired.has(c.path)) continue;
     saved++;
     // Auto-clips carry a kill count; only clips without one came from the hotkey.
-    tiles.push(<GalleryCard key={c.path} clip={c} title={cardTitle(c)} meta={cardMeta(c, c.kills != null ? "Auto-clipped" : "Hotkey")} notify={notify} onPlay={() => onOpen(c)} onDelete={onDelete && (() => onDelete(c))} />);
+    tiles.push(<GalleryCard key={c.path} clip={c} title={cardTitle(c)} meta={cardMeta(c, c.kills != null ? "Auto-clipped" : "Saved by you")} notify={notify} onPlay={() => onOpen(c)} onReveal={isDesktop ? () => void revealClip(c.path).catch(() => {}) : undefined} onDelete={onDelete && (() => onDelete(c))} />);
   }
 
   const minutes = match.lengthMs ? Math.round(match.lengthMs / 60000) : 0;

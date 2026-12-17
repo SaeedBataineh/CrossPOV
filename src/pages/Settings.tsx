@@ -54,7 +54,7 @@ function ProblemReport() {
   );
 }
 
-type Section = "games" | "recording" | "hotkey" | "streamers" | "audio" | "account";
+export type Section = "games" | "recording" | "hotkey" | "streamers" | "audio" | "account";
 // In the order other clipping apps use: recording first, then hotkeys and audio.
 const SECTIONS: { id: Section; label: string; Icon: Icon; about: string }[] = [
   { id: "recording", label: "Recording", Icon: VideoCamera, about: "How your clips look: quality, resolution, frame rate and file type." },
@@ -133,8 +133,8 @@ function BitratePicker({ value, auto, onChange }: { value: number; auto: number;
   );
 }
 
-export default function SettingsPage({ settings, onSaved, hevcRecords }: { settings: S; onSaved: (s: S) => void; hevcRecords?: boolean | null }) {
-  const [tab, setTab] = useState<Section>("recording");
+export default function SettingsPage({ settings, onSaved, hevcRecords, start }: { settings: S; onSaved: (s: S) => void; hevcRecords?: boolean | null; start?: Section }) {
+  const [tab, setTab] = useState<Section>(start ?? "recording");
   return (
     <section className="settings-layout" aria-label="Settings">
       <nav className="settings-nav" aria-label="Settings sections">
@@ -265,9 +265,16 @@ function GeneralSettings({ settings, onSaved, section, hevcRecords }: { settings
               <label><span>Resolution</span><Select label="Resolution" value={draft.resolution} onChange={(v) => set("resolution", v)} options={[{ value: "native", label: "Native (your monitor)" }, { value: "1440p", label: "1440p" }, { value: "1080p", label: "1080p" }, { value: "720p", label: "720p" }]} /></label>
               <label><span>Frame rate</span><Select label="Frame rate" value={draft.fps} onChange={(v) => set("fps", v)} options={opts([30, 60, 120, 144, 240], (v) => `${v} FPS`)} /></label>
               <label><span>Quality</span><Select<Quality> label="Quality" value={draft.quality} onChange={(v) => set("quality", v)} options={[{ value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }, { value: "max", label: "Max" }]} /></label>
+            </div>
+          )}
+          {(customOpen || preset === "custom") && (
+            <details className="advanced">
+              <summary>Advanced: bitrate and encoder <span className="muted">(Auto is right for almost everyone)</span></summary>
+              <div className="custom-grid">
               <label><span>Bitrate</span><BitratePicker value={draft.bitrateMbps} auto={targetMbps({ ...draft, bitrateMbps: 0 })} onChange={(v) => set("bitrateMbps", v)} /></label>
               <label><span>Encoder</span><Select label="Encoder" value={draft.encoder} onChange={(v) => set("encoder", v)} options={[{ value: "auto", label: "Auto (GPU when possible)" }, { value: "nvenc", label: "NVIDIA (NVENC)" }, { value: "amf", label: "AMD (AMF)" }, { value: "qsv", label: "Intel (Quick Sync)" }, { value: "cpu", label: "CPU" }]} /></label>
-            </div>
+              </div>
+            </details>
           )}
           <p className="note">About {Math.round(targetMbps(draft))} Mbps, so a {draft.bufferSeconds} s clip is about {Math.round(estimateClipMb(draft))} MB.</p>
         </Panel>
@@ -282,6 +289,8 @@ function GeneralSettings({ settings, onSaved, section, hevcRecords }: { settings
           >
             <Seg label="Capture" value={draft.captureMode} onChange={(v) => set("captureMode", v)} options={[{ value: "screen", label: "Whole screen" }, { value: "window", label: "Game window" }]} />
           </Row>
+          <details className="advanced">
+          <summary>Advanced: video format and file type <span className="muted">(the defaults are fine)</span></summary>
           <Row
             label="Video format"
             help={
@@ -291,7 +300,7 @@ function GeneralSettings({ settings, onSaved, section, hevcRecords }: { settings
                   ? draft.encoder === "cpu"
                     ? "H.265 isn't available with the CPU encoder"
                     : "H.265 isn't available: this graphics card can't record it"
-                  : "H.265 is sharper at the same size · Copy for Discord still makes H.264"
+                  : "H.265 makes smaller files at the same quality · H.264 opens in more apps and editors"
             }
           >
             <Seg
@@ -301,12 +310,13 @@ function GeneralSettings({ settings, onSaved, section, hevcRecords }: { settings
                 set("codec", v);
                 set("codecChosen", true);
               }}
-              options={[{ value: "h264", label: "H.264" }, ...((h265Plays && hevcRecords !== false) || draft.codec === "h265" ? [{ value: "h265" as const, label: "H.265" }] : [])]}
+              options={[{ value: "h264", label: "H.264" }, ...((h265Plays && hevcRecords !== false) || draft.codec === "h265" ? [{ value: "h265" as const, label: "H.265 (smaller)" }] : [])]}
             />
           </Row>
-          <Row label="File type" help="MKV survives crashes">
+          <Row label="File type" help="MP4 opens everywhere · MKV keeps the clip even if your PC crashes while it's saving">
             <Seg label="File type" value={draft.format} onChange={(v) => set("format", v)} options={[{ value: "mp4", label: "MP4" }, { value: "mkv", label: "MKV" }]} />
           </Row>
+          </details>
         </Panel>
         </>
       )}
@@ -349,12 +359,12 @@ function GeneralSettings({ settings, onSaved, section, hevcRecords }: { settings
             </Row>
           )}
           {draft.autoClip && (
-            <Row label="Clutches" help="last alive vs 2 or more, or 2 of you vs 4 or 5">
+            <Row label="Clutches" help="clip rounds where you're the last one alive vs 2 or more (or 2 of you vs 4 or 5)">
               <Toggle label="Clutches" checked={draft.autoClipClutches} onChange={(v) => set("autoClipClutches", v)} />
             </Row>
           )}
           {((draft.autoClip && draft.autoClipClutches) || draft.clipTeamClutches) && (
-            <Row label="Clutch sizes" help="you (and a teammate) vs this many; yours and teammates' POVs">
+            <Row label="Clutch sizes" help="how many enemies were left, e.g. 1v3. Applies to your clutches and to teammate streamers' clutches">
               <div className="seg" role="group" aria-label="Which clutch sizes to clip">
                 {CLUTCH_SIZES.map((c) => {
                   const on = draft.clutchSizes.includes(c);
@@ -379,7 +389,7 @@ function GeneralSettings({ settings, onSaved, section, hevcRecords }: { settings
             </Row>
           )}
           {draft.autoClip && (
-            <p className="note">While you’re in a VALORANT match (never in menus, or when VALORANT is closed), CrossPOV also keeps that match on disk (about {Math.round(estimateClipMb({ ...draft, bufferSeconds: 60 }) * 30 / 1000)} GB for 30 minutes at your quality setting), cuts your multikills{draft.autoClipClutches ? " and clutches" : ""} out once the match's data is in, then deletes the rest. Needs your Riot ID in Matches, and about {Math.round(((targetMbps(draft) * 1000 + 320) / 8 * 2700 + 2e6) / 1e6)} GB free to start.</p>
+            <p className="note">While you’re in a VALORANT match (never in menus, or when VALORANT is closed), CrossPOV also keeps that match on disk (about {Math.round(estimateClipMb({ ...draft, bufferSeconds: 60 }) * 30 / 1000)} GB for 30 minutes at your quality setting), cuts your multikills{draft.autoClipClutches ? " and clutches" : ""} out once the match's data is in, then deletes the rest. Needs your Riot ID (Settings › Account), and about {Math.round(((targetMbps(draft) * 1000 + 320) / 8 * 2700 + 2e6) / 1e6)} GB free to start.</p>
           )}
         </Panel>
         </>

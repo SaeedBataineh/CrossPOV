@@ -12,8 +12,8 @@ const NAV: { id: Page; label: string; Icon: Icon }[] = [
 ];
 
 const item =
-  "group relative flex w-[60px] flex-col items-center gap-1 rounded-xl border-0 bg-transparent py-2 text-[10.5px] font-semibold no-underline outline-none transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.95] focus-visible:ring-2 focus-visible:ring-[#3b9eff]";
-const idle = "text-[#85858e] hover:bg-white/[0.05] hover:text-white";
+  "group relative flex w-[60px] flex-col items-center gap-1 rounded-xl border-0 bg-transparent py-2 text-[11.5px] font-semibold no-underline outline-none transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.95] focus-visible:ring-2 focus-visible:ring-[#3b9eff]";
+const idle = "text-[#a1a1aa] hover:bg-white/[0.05] hover:text-white";
 const active = "bg-[#3b9eff]/[0.14] text-white";
 
 function NavItem({ page, id, label, Icon, onNavigate }: { page: Page; id: Page; label: string; Icon: Icon; onNavigate: (p: Page) => void }) {

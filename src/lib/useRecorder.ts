@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { friendlyError } from "./errors";
 import {
   listClips,
   onClipFailed,
@@ -6,6 +7,7 @@ import {
   onClipsChanged,
   killsLabel,
   onRecorderStatus,
+  revealClip,
   recorderStatus,
   type ClipInfo,
   type RecorderStatus,
@@ -55,7 +57,8 @@ export function useRecorder(onOpenClip?: (c: ClipInfo) => void) {
     prev?.onExpire?.();
   }, []);
 
-  const notify = useCallback((text: string, tone: Toast["tone"]) => show({ text: text.replace(/^Error: /, ""), tone }), [show]);
+  // Errors read as plain sentences (no "Error:" prefixes, known causes explained).
+  const notify = useCallback((text: string, tone: Toast["tone"]) => show({ text: tone === "bad" ? friendlyError(text) : text, tone }), [show]);
 
   /** Closes `t`; `expired` runs its onExpire (it timed out rather than a button being clicked). */
   const close = useCallback((t: Toast, expired: boolean) => {
@@ -84,7 +87,7 @@ export function useRecorder(onOpenClip?: (c: ClipInfo) => void) {
         ms: 6000,
         actions: [
           ...(openClip.current ? [{ label: "Open", run: () => openClip.current?.(c) }] : []),
-          { label: "Copy for Discord", run: () => void import("../components/ui").then((m) => m.copyClipForDiscord(c, notify)) },
+          { label: "Show in folder", run: () => void revealClip(c.path).catch(() => {}) },
         ],
       });
     }).then((u) => unlisten.push(u));
