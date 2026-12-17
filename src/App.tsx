@@ -6,6 +6,7 @@ import { Sidebar, type Page } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { Notice, ToastView } from "./components/ui";
 import { ContextMenuHost } from "./components/ContextMenu";
+import { PageGuard } from "./components/PageGuard";
 import { DialogHost } from "./components/Dialog";
 import { UpdateGate, useUpdateStatus } from "./components/UpdateGate";
 import { isDesktop, loadSettings, saveSettings, type ClipInfo } from "./lib/backend";
@@ -167,6 +168,7 @@ export default function App() {
           <Suspense fallback={<p className="muted">Loading…</p>}>
             {/* Keyed by what's shown, so each page or clip fades in when you open it. */}
             <div key={viewing ? `clip:${viewing.path}` : page} className="page-enter">
+            <PageGuard onBack={viewing ? closeViewer : undefined}>
             {viewing ? (
               <Viewer
                 clip={viewing}
@@ -193,6 +195,7 @@ export default function App() {
                 {page === "settings" && <SettingsPage key={settingsTab ?? "default"} settings={settings} onSaved={onSaved} hevcRecords={hevcRecords} start={settingsTab} />}
               </>
             )}
+            </PageGuard>
             </div>
           </Suspense>
         </main>
