@@ -316,7 +316,7 @@ export default function Viewer({
           {match ? <>{match.map} {r && <b style={{ color: resultColor(r.letter) }}>{r.score}</b>}</> : "Back"}
         </button>
         <span className="sep" aria-hidden="true">/</span>
-        <h1 className="ellipsis" title="Double-click to rename" onDoubleClick={() => void renameClip(clip)}>{clip.round != null && clip.kind === "theirs" ? `R${clip.round} · ` : ""}{cardTitle(clip)}</h1>
+        <h1 className="ellipsis" title="Double-click to rename" onDoubleClick={() => void renameClip(clip)}>{cardTitle(clip)}</h1>
         <span className="spacer" />
         <span className="viewer-acts">
           <button type="button" className="icon-act" onClick={() => void renameClip(clip)} title="Rename" aria-label="Rename this clip"><PencilSimple size={17} aria-hidden /></button>

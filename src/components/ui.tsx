@@ -176,14 +176,14 @@ export function cardTitle(c: ClipInfo): string {
   if (own) return own;
   if (!isTheirs(c)) {
     if (c.map && c.round != null) {
-      // An auto-clip: "Ascent · Jett · 1v3 clutch · 3K" (no round number; with nothing to name, the time).
+      // An auto-clip: "R15 · Ascent · Jett · 1v3 clutch · 3K" (with nothing to name, the time).
       const what = [c.moment, c.kills && c.kills >= 2 ? killsLabel(c.kills) : null].filter(Boolean);
-      return [c.map, c.agent, ...(what.length ? what : [clockLabel(shownMs(c))])].filter(Boolean).join(" · ") + (c.madeMs ? " · cut" : "");
+      return [`R${c.round}`, c.map, c.agent, ...(what.length ? what : [clockLabel(shownMs(c))])].filter(Boolean).join(" · ") + (c.madeMs ? " · cut" : "");
     }
     return `${c.map ?? c.game ?? "Clip"} · ${clockLabel(shownMs(c))}${c.madeMs ? " · cut" : ""}`;
   }
   const m = c.moment ?? "Streamer clip";
-  return m.charAt(0).toUpperCase() + m.slice(1);
+  return (c.round != null ? `R${c.round} · ` : "") + m.charAt(0).toUpperCase() + m.slice(1);
 }
 
 /** Asks for a new name for a clip; an empty name goes back to the automatic one. */
