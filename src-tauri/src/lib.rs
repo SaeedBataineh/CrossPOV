@@ -151,8 +151,10 @@ fn auto_clip_after(app: &AppHandle, m: matches::MatchSummary) {
         }
         // Your hotkey clips may have new names now.
         let _ = app.emit("clips-changed", ());
-        if settings.shrink_auto_clips && !made.is_empty() {
-            // Re-encoding uses the graphics card: wait until no game is open.
+        if !made.is_empty() {
+            // Auto-clips are cut straight from the recording at its bitrate:
+            // a smaller H.265 copy looks the same. Re-encoding uses the
+            // graphics card: wait until no game is open.
             while state.recorder.in_game() {
                 std::thread::sleep(std::time::Duration::from_secs(30));
             }

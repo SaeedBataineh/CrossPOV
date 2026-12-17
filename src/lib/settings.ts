@@ -63,8 +63,6 @@ export interface Settings {
   autoClipKills: number[];
   /** VALORANT: also clip your clutches (last alive vs 2+, or one of two alive vs 4 or 5). */
   autoClipClutches: boolean;
-  /** Re-encode auto-clips to H.265 once no game is open: about half the size, same look. */
-  shrinkAutoClips: boolean;
   /** Clutches (yours and teammates' POVs): only rounds your team won. */
   clutchWonOnly: boolean;
   /** Clutches (yours and teammates' POVs): which sizes to clip, e.g. "1v3". */
@@ -125,7 +123,6 @@ export const DEFAULT_SETTINGS: Settings = {
   autoClip: true,
   autoClipKills: [3, 4, 5],
   autoClipClutches: true,
-  shrinkAutoClips: false,
   clutchWonOnly: true,
   clutchSizes: [...CLUTCH_SIZES],
   audioMode: "game",
