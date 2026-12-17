@@ -355,7 +355,10 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
     if crate::matches::is_skipped(m) {
         return Vec::new();
     }
-    let Some(me) = find_me(m, &settings.riot_id) else { return Vec::new() };
+    let Some(me) = find_me(m, &settings.riot_id) else {
+        drop_pieces(m, work, ffmpeg);
+        return Vec::new();
+    };
     let (me_id, agent) = (me.puuid.clone(), me.agent.clone());
     let existing = clips::list(clip_root);
     // Saved with the match (the same start the editor's kill marks use).
@@ -400,6 +403,71 @@ pub fn after_match(m: &MatchSummary, settings: &Settings, work: &Path, clip_root
         clips::prune(clip_root, settings.storage_limit_gb);
     }
     made
+}
+
+/// Deletes the recording of a match nothing will be clipped from (a
+/// deathmatch or skirmish, see `MatchEvent::Skipped`), now rather than when
+/// old pieces are pruned.
+pub fn drop_pieces(m: &MatchSummary, work: &Path, ffmpeg: &Path) {
+    let Some(zero) = m.clock_zero_ms.or_else(|| guess_zero(m)) else { return };
+    let end = zero + m.length_ms;
+    let mut length_of = |p: &Path| ffmpeg::media_duration(ffmpeg, p);
+    for p in pieces(&session_dir(work), &mut length_of).iter().filter(|p| p.end_ms > p.start_ms && p.end_ms <= end) {
+        let _ = fs::remove_file(&p.path);
+    }
+}
+
+/// Whether a file's video is already H.265.
+fn is_hevc(ffmpeg: &Path, file: &Path) -> bool {
+    Command::new(ffmpeg)
+        .arg("-hide_banner")
+        .arg("-i")
+        .arg(file)
+        .background()
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stderr).lines().any(|l| l.contains("Video: hevc")))
+}
+
+/// Re-encodes an auto-clip to a smaller H.265 copy that looks the same
+/// (`edit::shrink_args`), keeping its name and date; graphics-card decoding
+/// first, then the CPU. Keeps the original if the copy isn't whole and
+/// smaller. Returns the bytes saved. Run only with no game open: it uses the
+/// graphics card's encoder.
+pub fn shrink_in_place(ffmpeg: &Path, clip: &Path, enc: ffmpeg::VideoEncoder, kbps: u32) -> Result<u64, String> {
+    if enc == ffmpeg::VideoEncoder::Cpu {
+        return Err("no hardware encoder".into());
+    }
+    if is_hevc(ffmpeg, clip) {
+        return Ok(0);
+    }
+    let meta = fs::metadata(clip).map_err(|e| e.to_string())?;
+    let (before, modified) = (meta.len(), meta.modified().map_err(|e| e.to_string())?);
+    let ext = clip.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    let tmp = clip.with_extension(format!("{ext}.part"));
+    let run = |hw| {
+        let out = Command::new(ffmpeg).args(crate::edit::shrink_args(clip, &tmp, enc, kbps, hw)).background().output().map_err(|e| e.to_string())?;
+        if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("FFmpeg failed").to_string()) }
+    };
+    let done = run(true).or_else(|_| run(false)).and_then(|()| {
+        let after = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+        let (was, now) = (ffmpeg::media_duration(ffmpeg, clip), ffmpeg::media_duration(ffmpeg, &tmp));
+        if after == 0 || after >= before {
+            return Err("not smaller".into());
+        }
+        if !matches!((was, now), (Some(a), Some(b)) if (a - b).abs() < 0.5) {
+            return Err(format!("lengths differ ({was:?} vs {now:?})"));
+        }
+        fs::rename(&tmp, clip).map_err(|e| e.to_string())?;
+        Ok(before - after)
+    });
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    let saved = done?;
+    if let Ok(f) = fs::File::options().write(true).open(clip) {
+        let _ = f.set_modified(modified);
+    }
+    Ok(saved)
 }
 
 /// How long to wait for the recording to catch up with a match.
