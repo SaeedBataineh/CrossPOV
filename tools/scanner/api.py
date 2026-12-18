@@ -478,7 +478,10 @@ def judge(run, teams, team) -> dict:
     theirs = run(other)
     if theirs.ok:
         return {"verdict": "otherTeam", "delaySec": theirs.delay_s, "checked": theirs.checked, "agreed": theirs.agreed}
-    if mine.agreed * 2 < mine.checked:
+    # Even at the delay that fits best, two readable moments showed other
+    # scores: another game (a misread is ~2%, two almost never), however many
+    # early scores it shared with this one.
+    if mine.agreed * 2 < mine.checked or mine.checked - mine.agreed >= 2:
         return {"verdict": "different", "checked": mine.checked, "agreed": mine.agreed}
     return {"verdict": "unknown", "checked": mine.checked, "agreed": mine.agreed, "reason": "only some scores matched"}
 
