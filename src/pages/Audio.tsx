@@ -4,6 +4,7 @@ import { Select } from "../components/Select";
 import { AppIcon, Panel, Row, SaveState, Seg, Toggle, Volume } from "../components/ui";
 import { isDesktop, listAudioApps, listMicDevices } from "../lib/backend";
 import type { AppAudio, Settings } from "../lib/settings";
+import { SOURCE_TRACKS, trackPlan } from "../lib/tracks";
 import { useDraft, type Draft } from "../lib/useDraft";
 
 /** "Discord.exe" -> "Discord" */
@@ -25,6 +26,7 @@ function Channel({
   volume,
   onVolume,
   track,
+  onTrack,
   extra,
 }: {
   name: string;
@@ -36,7 +38,9 @@ function Channel({
   onToggle: (v: boolean) => void;
   volume: number;
   onVolume: (v: number) => void;
-  track: string;
+  /** Its own track in the clip file (2-6); 0 when not recorded. */
+  track: number;
+  onTrack: (t: number) => void;
   extra?: ReactNode;
 }) {
   return (
@@ -52,7 +56,9 @@ function Channel({
       <span className="m tiny muted">{on ? "recorded" : "not recorded"}</span>
       <span className="row" style={{ justifyContent: "flex-end" }}>
         <Toggle label={`Record ${name}`} checked={on} onChange={onToggle} />
-        <span className="pill" style={{ height: 22, padding: "0 6px", minWidth: 56, justifyContent: "center" }} title="Audio track in the clip file. Most video editors (and phones) only play track 1.">{on ? track : "—"}</span>
+        <span className="mixer-track" title="Its own audio track in the clip, for editing it separately. Track 1 always has everything.">
+          <Select<number> label={`${name} audio track`} value={on ? track : 0} disabled={!on} options={on ? SOURCE_TRACKS.map((t) => ({ value: t, label: `Track ${t}` })) : [{ value: 0, label: "—" }]} onChange={onTrack} />
+        </span>
         {/* Every row keeps the remove button's slot, so the toggles line up. */}
         <span className="mixer-extra">{extra}</span>
       </span>
@@ -80,16 +86,14 @@ export default function Audio({ settings, onSaved }: { settings: Settings; onSav
 
   const setApp = (i: number, patch: Partial<AppAudio>) => set("apps", draft.apps.map((a, j) => (j === i ? { ...a, ...patch } : a)));
   const gameMode = draft.audioMode === "game";
-  // Track 2 (everything but the mic) is only made while the mic is recorded.
-  const restTrack = draft.separateTracks && draft.microphone ? "Track 1+2" : "Track 1";
+  const plan = trackPlan(draft);
   const notAdded = running.filter((a) => !draft.apps.some((x) => x.exe.toLowerCase() === a.toLowerCase()) && !/^valorant/i.test(a));
-  const track1 = [gameMode ? "VALORANT" : "Desktop", ...(gameMode ? draft.apps.filter((a) => a.enabled).map((a) => appName(a.exe)) : [])];
 
   return (
     <>
       <div className="s8 col">
         <Panel title="Mixer" color="var(--rec)" right={<SaveBar d={d} />}>
-          <div className="mixer-row head"><span>Source</span><span>Volume in clips</span><span /><span style={{ textAlign: "right" }}>Record · track</span></div>
+          <div className="mixer-row head"><span>Source</span><span>Volume in clips</span><span /><span style={{ textAlign: "right" }}>Record · own track</span></div>
           <Channel
             name={gameMode ? "VALORANT" : "Desktop audio"}
             exe={gameMode ? "VALORANT-Win64-Shipping.exe" : undefined}
@@ -99,7 +103,8 @@ export default function Audio({ settings, onSaved }: { settings: Settings; onSav
             onToggle={(v) => set("gameAudio", v)}
             volume={draft.gameVolume}
             onVolume={(v) => set("gameVolume", v)}
-            track={restTrack}
+            track={plan.game}
+            onTrack={(t) => set("gameTrack", t)}
           />
           {gameMode &&
             draft.apps.map((app, i) => (
@@ -113,7 +118,8 @@ export default function Audio({ settings, onSaved }: { settings: Settings; onSav
                 onToggle={(v) => setApp(i, { enabled: v })}
                 volume={app.volume}
                 onVolume={(v) => setApp(i, { volume: v })}
-                track={restTrack}
+                track={plan.apps[i] ?? 0}
+                onTrack={(t) => setApp(i, { track: t })}
                 extra={<button type="button" className="b sm icon" style={{ width: 24 }} aria-label={`Remove ${appName(app.exe)}`} onClick={() => set("apps", draft.apps.filter((_, j) => j !== i))}><X size={13} weight="bold" aria-hidden /></button>}
               />
             ))}
@@ -125,7 +131,8 @@ export default function Audio({ settings, onSaved }: { settings: Settings; onSav
             onToggle={(v) => set("microphone", v)}
             volume={draft.micVolume}
             onVolume={(v) => set("micVolume", v)}
-            track="Track 1"
+            track={plan.mic}
+            onTrack={(t) => set("micTrack", t)}
           />
           {!draft.microphone && <p className="note" style={{ color: "var(--warn)" }}>Your mic is off, so your voice isn't in your clips. Turn on Microphone above to record it.</p>}
           <p className="note">
@@ -135,13 +142,6 @@ export default function Audio({ settings, onSaved }: { settings: Settings; onSav
           </p>
         </Panel>
 
-        <Panel title="Tracks in each clip" color="var(--warn)" right={<Toggle label="Extra track without your mic" checked={draft.separateTracks} onChange={(v) => set("separateTracks", v)} />}>
-          <div className="pad stats" style={{ gridTemplateColumns: draft.separateTracks ? "1fr 1fr" : "1fr" }}>
-            <div className="stat"><span>Track 1 · everything</span><b style={{ fontSize: 12 }}>{[...track1, ...(draft.microphone ? ["Mic"] : [])].join(", ")}</b></div>
-            {draft.separateTracks && <div className="stat"><span>Track 2 · without your mic</span><b style={{ fontSize: 12 }}>{track1.join(", ")}</b></div>}
-          </div>
-          <p className="note">Track 1 is what players, phones and Discord play, so your voice is always on it. The extra track lets a video editor take your voice out.</p>
-        </Panel>
       </div>
 
       <div className="s4 col">

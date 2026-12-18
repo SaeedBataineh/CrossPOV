@@ -11,6 +11,8 @@ export interface AppAudio {
   exe: string;
   enabled: boolean;
   volume: number; // 0-200
+  /** Its own audio track in clips (2-6); 0 or missing picks the next free one. */
+  track?: number;
 }
 
 export const REGIONS = [
@@ -80,7 +82,9 @@ export interface Settings {
   micDevice: string;
   micVolume: number;
   micNoiseSuppression: boolean;
-  separateTracks: boolean;
+  /** The game's (or desktop's) and the mic's own audio tracks (2-6); 0 picks the next free one. Track 1 always has everything. */
+  gameTrack: number;
+  micTrack: number;
   // Streamer clips
   streamerAuto: boolean;
   clipKilledYou: boolean;
@@ -139,7 +143,8 @@ export const DEFAULT_SETTINGS: Settings = {
   micDevice: "default",
   micVolume: 100,
   micNoiseSuppression: false,
-  separateTracks: true,
+  gameTrack: 0,
+  micTrack: 0,
   streamerAuto: true,
   clipKilledYou: true,
   clipYouKilled: true,

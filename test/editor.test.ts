@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clipAt, clipStarts, exportPayload, freeSpot, migrate, moveClip, placeAudio, splitAt, totalLen, trimAudio, trimClip, type AClip, type Project, type VClip } from "../src/lib/editor.ts";
+import { clipAt, clipStarts, exportPayload, mixesSources, freeSpot, migrate, moveClip, placeAudio, splitAt, totalLen, trimAudio, trimClip, type AClip, type Project, type VClip } from "../src/lib/editor.ts";
 
 const clip = (id: string, start: number, end: number, speed: VClip["speed"] = 1, at = 0): VClip => ({ id, path: `${id}.mp4`, name: id, thumb: null, at, duration: 30, start, end, volume: 1, speed });
 const song = (id: string, track: 1 | 2, at: number, start: number, end: number): AClip => ({ id, path: `${id}.mp3`, name: id, track, at, duration: 60, start, end, volume: 1 });
@@ -66,6 +66,9 @@ test("audio goes where there's room", () => {
   assert.deepEqual(placeAudio(audio, 5, 3), { track: 2, at: 5 });
   assert.deepEqual(placeAudio(audio, 25, 3), { track: 1, at: 25 });
   const payload = exportPayload({ name: "n", clips: [clip("a", 1, 2)], audio });
-  assert.deepEqual(payload.clips[0], { path: "a.mp4", at: 0, start: 1, end: 2, volume: 1, speed: 1 });
+  assert.deepEqual(payload.clips[0], { path: "a.mp4", at: 0, start: 1, end: 2, volume: 1, speed: 1, sources: [] });
+  const withSources = { ...clip("b", 0, 2), sources: [{ index: 1, name: "Game", volume: 1 }, { index: 2, name: "Mic", volume: 0.4 }] };
+  assert.deepEqual(exportPayload({ name: "n", clips: [withSources], audio: [] }).clips[0].sources, [{ index: 1, volume: 1 }, { index: 2, volume: 0.4 }]);
+  assert.ok(mixesSources(withSources) && !mixesSources(clip("c", 0, 1)));
   assert.deepEqual(payload.audio[0], { path: "s.mp3", at: 0, start: 0, end: 20, volume: 1 });
 });

@@ -86,6 +86,9 @@ pub struct AppAudio {
     pub enabled: bool,
     /// 0-100.
     pub volume: u32,
+    /// Its own audio track in clips (2-6); 0 picks the next free one.
+    #[serde(default)]
+    pub track: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,7 +190,10 @@ pub struct Settings {
     pub mic_volume: u32,
     /// Removes background noise (keyboard, fans, hum) from the mic.
     pub mic_noise_suppression: bool,
-    pub separate_tracks: bool,
+    /// The game's (or desktop sound's) and the mic's own audio tracks in
+    /// clips (2-6); 0 picks the next free one. Track 1 always has everything.
+    pub game_track: u32,
+    pub mic_track: u32,
     // Streamer clips
     pub streamer_auto: bool,
     pub clip_killed_you: bool,
@@ -244,7 +250,8 @@ impl Default for Settings {
             mic_device: "default".into(),
             mic_volume: 100,
             mic_noise_suppression: false,
-            separate_tracks: true,
+            game_track: 0,
+            mic_track: 0,
             streamer_auto: true,
             clip_killed_you: true,
             clip_you_killed: true,

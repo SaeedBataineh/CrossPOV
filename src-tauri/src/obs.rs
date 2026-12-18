@@ -34,8 +34,8 @@ pub struct Profile {
     pub buffer_seconds: u32,
     /// "mp4" or "mkv".
     pub format: &'static str,
-    /// A second track with everything but the mic (track 2).
-    pub separate_tracks: bool,
+    /// Audio tracks' names, track 1 (everything) first: one track each.
+    pub tracks: Vec<String>,
     /// Where saved replays go before CrossPOV moves them.
     pub replay_dir: PathBuf,
     /// Also record everything here in 5-minute pieces, for auto-clips (see autoclip.rs).
@@ -74,15 +74,17 @@ pub struct Capture {
     /// The game's sound, or all desktop sound (volume 0..1).
     pub game_audio: Option<f32>,
     pub desktop_audio: bool,
-    /// Extra apps' sound: (.exe, volume 0..1).
-    pub apps: Vec<(String, f32)>,
+    /// Extra apps' sound: (.exe, volume 0..1, own track).
+    pub apps: Vec<(String, f32, u32)>,
     /// The mic (volume 0..1), which one ("default", or its name as Windows
     /// shows it, as in Settings), and its noise suppression.
     pub mic: Option<f32>,
     pub mic_device: String,
     pub denoise_mic: bool,
-    /// Track 1 has everything; track 2 the same without the mic.
-    pub separate_tracks: bool,
+    /// The game's (or desktop's) and the mic's own tracks (2-6, 0 none).
+    /// Track 1 has everything (see tracks.rs).
+    pub game_track: u32,
+    pub mic_track: u32,
 }
 
 pub struct Obs {
@@ -129,7 +131,7 @@ fn encoder_id(enc: VideoEncoder, hevc: bool) -> &'static str {
 fn profile_json(p: &Profile) -> Value {
     json!({
         "encoder": encoder_id(p.encoder, p.hevc), "kbps": p.kbps, "buffer_seconds": p.buffer_seconds,
-        "format": p.format, "separate_tracks": p.separate_tracks, "replay_dir": p.replay_dir,
+        "format": p.format, "tracks": p.tracks, "replay_dir": p.replay_dir,
         "session_dir": p.session_dir, "light": p.light
     })
 }
@@ -407,15 +409,17 @@ mod tests {
             fps: 144,
             game_audio: Some(1.0),
             desktop_audio: false,
-            apps: vec![("Discord.exe".into(), 0.5)],
+            apps: vec![("Discord.exe".into(), 0.5, 3)],
             mic: None,
             mic_device: "default".into(),
             denoise_mic: false,
-            separate_tracks: false,
+            game_track: 2,
+            mic_track: 0,
         };
         let v = serde_json::to_value(&cap).unwrap();
         assert_eq!(v["source"], json!({ "Screen": { "origin": [0, 0], "game": ["VALORANT-Win64-Shipping.exe", "UnrealWindow"] } }));
-        assert_eq!(v["apps"], json!([["Discord.exe", 0.5]]));
+        assert_eq!(v["apps"], json!([["Discord.exe", 0.5, 3]]));
+        assert_eq!((v["game_track"].clone(), v["mic_track"].clone()), (json!(2), json!(0)));
         assert_eq!(v["size"], json!([1920, 1080]));
         let game = serde_json::to_value(Source::Game { exe: "a.exe".into(), class: "C".into() }).unwrap();
         assert_eq!(game, json!({ "Game": { "exe": "a.exe", "class": "C" } }));
@@ -423,12 +427,13 @@ mod tests {
 
     #[test]
     fn profile_names_obs_encoders() {
-        let p = Profile { encoder: VideoEncoder::Nvenc, hevc: true, kbps: 50_000, buffer_seconds: 60, format: "mp4", separate_tracks: false, replay_dir: PathBuf::from("x"), session_dir: None, light: false };
+        let p = Profile { encoder: VideoEncoder::Nvenc, hevc: true, kbps: 50_000, buffer_seconds: 60, format: "mp4", tracks: vec!["Everything".into()], replay_dir: PathBuf::from("x"), session_dir: None, light: false };
         let v = profile_json(&p);
         assert_eq!(v["encoder"], "obs_nvenc_hevc_tex");
         assert_eq!(v["kbps"], 50_000);
         assert_eq!(encoder_id(VideoEncoder::Cpu, true), "obs_x264");
         assert_eq!(v["light"], false);
+        assert_eq!(v["tracks"], json!(["Everything"]));
     }
 
     #[test]
@@ -457,7 +462,7 @@ mod tests {
             }
         });
         let (stream, _) = listener.accept().unwrap();
-        let profile = Profile { encoder: VideoEncoder::Cpu, hevc: false, kbps: 1000, buffer_seconds: 30, format: "mp4", separate_tracks: false, replay_dir: PathBuf::from("x"), session_dir: None, light: false };
+        let profile = Profile { encoder: VideoEncoder::Cpu, hevc: false, kbps: 1000, buffer_seconds: 30, format: "mp4", tracks: vec!["Everything".into()], replay_dir: PathBuf::from("x"), session_dir: None, light: false };
         let child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" }).args(if cfg!(windows) { vec!["/c", "exit"] } else { vec![] }).spawn().unwrap();
         let mut obs = Obs { child, conn: BufReader::new(stream), log: PathBuf::from("none"), profile, capture: None, game_shown: true, light: false, told_still_behind: false, told_session_behind: false };
         obs.read_reply(Duration::from_secs(5)).unwrap();
@@ -473,7 +478,8 @@ mod tests {
             mic: None,
             mic_device: "default".into(),
             denoise_mic: false,
-            separate_tracks: false,
+            game_track: 2,
+            mic_track: 0,
         };
         obs.apply(Some(cap), "Game").unwrap();
         assert_eq!(obs.save_replay().unwrap().0, PathBuf::from("C:/r/Replay.mp4"));

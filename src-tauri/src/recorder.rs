@@ -403,6 +403,8 @@ impl Recorder {
         }
         inner.told_no_hevc = no_hevc;
         let kbps = ffmpeg::bitrate_kbps_as(&settings, hevc);
+        let plan = crate::tracks::plan(&settings);
+        crate::tracks::set_current(&plan.names);
         let (session_on, light) = inner.obs.as_ref().map_or((false, false), |o| {
             let o = o.lock().unwrap_or_else(|e| e.into_inner());
             (o.profile.session_dir.is_some(), o.light)
@@ -413,7 +415,7 @@ impl Recorder {
             kbps,
             buffer_seconds: settings.buffer_seconds,
             format: container_ext(settings.format),
-            separate_tracks: settings.microphone && settings.separate_tracks,
+            tracks: plan.names.clone(),
             replay_dir: self.work_dir.join("obs-replays"),
             session_dir: crate::autoclip::wanted_session(&self.work_dir, &settings, game.as_ref(), session_on),
             light,
@@ -482,10 +484,11 @@ impl Recorder {
         // What it should record now.
         let desired = game.as_ref().filter(|_| want).map(|g| {
             let size = if game_only { capture_size(g.window_size, g.screen_size) } else { g.screen_size }.unwrap_or((1920, 1080));
-            let mut apps: Vec<(String, f32)> = settings.apps.iter().filter(|a| a.enabled).map(|a| (a.exe.clone(), a.volume as f32 / 100.0)).collect();
-            // The browser's sound stands in for the game's.
-            if browser && settings.game_audio && !apps.iter().any(|(e, _)| e.eq_ignore_ascii_case(&g.exe)) {
-                apps.insert(0, (g.exe.clone(), settings.game_volume as f32 / 100.0));
+            let mut apps: Vec<(String, f32, u32)> =
+                settings.apps.iter().zip(&plan.apps).filter(|(a, _)| a.enabled).map(|(a, t)| (a.exe.clone(), a.volume as f32 / 100.0, *t)).collect();
+            // The browser's sound stands in for the game's, on the game's track.
+            if browser && settings.game_audio && !apps.iter().any(|(e, _, _)| e.eq_ignore_ascii_case(&g.exe)) {
+                apps.insert(0, (g.exe.clone(), settings.game_volume as f32 / 100.0, plan.game));
             }
             crate::obs::Capture {
                 source: if game_only {
@@ -502,7 +505,8 @@ impl Recorder {
                 mic: settings.microphone.then(|| settings.mic_volume as f32 / 100.0),
                 mic_device: settings.mic_device.clone(),
                 denoise_mic: settings.microphone && settings.mic_noise_suppression,
-                separate_tracks: settings.microphone && settings.separate_tracks,
+                game_track: plan.game,
+                mic_track: plan.mic,
             }
         });
         let Some(obs) = inner.obs.clone() else { return };

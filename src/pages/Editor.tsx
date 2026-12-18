@@ -3,7 +3,7 @@ import { ArrowClockwise, ArrowCounterClockwise, CaretLeft, CornersOut, FilmStrip
 import { Select } from "../components/Select";
 import { cardTitle, clipPicture } from "../components/ui";
 import { openContextMenu } from "../components/ContextMenu";
-import { audioFileInfo, audioFileSrc, audioPeaks, clipVideoSrc, exportEdit, isDesktop, onExportProgress, pickAudioFiles, shownMs, type ClipInfo } from "../lib/backend";
+import { audioFileInfo, audioFileSrc, audioPeaks, clipSourceTracks, clipVideoSrc, exportEdit, isDesktop, onExportProgress, pickAudioFiles, shownMs, type ClipInfo } from "../lib/backend";
 import {
   audioLen,
   clipAt,
@@ -12,6 +12,7 @@ import {
   clipEnd,
   emptyProject,
   exportPayload,
+  mixesSources,
   fmtTime,
   freeSpot,
   migrate,
@@ -227,6 +228,9 @@ export default function Editor({
   const [playing, setPlaying] = useState(false);
   const [exporting, setExporting] = useState<number | null>(null);
   const [srcs, setSrcs] = useState<Record<string, string | null>>({});
+  /** Each clip file's own source tracks (game, mic, Discord...), played by themselves when one is turned up or down. */
+  const [tracksOf, setTracksOf] = useState<Record<string, { index: number; name: string; url: string }[] | null>>({});
+  const sourceEls = useRef(new Map<string, HTMLAudioElement>());
   const videos = useRef(new Map<string, HTMLVideoElement>());
   const audios = useRef(new Map<string, HTMLAudioElement>());
   const playerRef = useRef<HTMLDivElement>(null);
@@ -306,12 +310,29 @@ export default function Editor({
         setSrcs((s) => ({ ...s, [p]: null }));
         clipVideoSrc(p).then((u) => setSrcs((s) => ({ ...s, [p]: u })), () => undefined);
       }
+    for (const p of paths)
+      if (!(p in tracksOf)) {
+        setTracksOf((s) => ({ ...s, [p]: null }));
+        clipSourceTracks(p).then(
+          (t) => setTracksOf((s) => ({ ...s, [p]: t })),
+          () => setTracksOf((s) => ({ ...s, [p]: [] })),
+        );
+      }
     for (const p of audioPaths)
       if (!(p in srcs)) {
         setSrcs((s) => ({ ...s, [p]: null }));
         audioFileSrc(p).then((u) => setSrcs((s) => ({ ...s, [p]: u })), () => undefined);
       }
-  }, [paths, audioPaths, srcs]);
+  }, [paths, audioPaths, srcs, tracksOf]);
+
+  // Clips with source tracks get a volume for each (100% to start).
+  useEffect(() => {
+    if (!project.clips.some((c) => !c.sources && tracksOf[c.path]?.length)) return;
+    live((p) => ({
+      ...p,
+      clips: p.clips.map((c) => (!c.sources && tracksOf[c.path]?.length ? { ...c, sources: tracksOf[c.path]!.map((t) => ({ index: t.index, name: t.name, volume: 1 })) } : c)),
+    }));
+  }, [project.clips, tracksOf, live]);
 
   const proj = useRef(project);
   proj.current = project;
@@ -339,6 +360,7 @@ export default function Editor({
     if (!playing) {
       videos.current.forEach((v) => v.pause());
       audios.current.forEach((a) => a.pause());
+      sourceEls.current.forEach((a) => a.pause());
       return;
     }
     let raf = 0;
@@ -372,7 +394,9 @@ export default function Editor({
       const c = idx >= 0 ? p.clips[idx] : undefined;
       const v = c && videos.current.get(c.path);
       if (c && v) {
-        v.volume = muteRef.current.video ? 0 : c.volume;
+        // A source turned up or down: the video goes quiet and its tracks play instead, each at its volume.
+        const split = mixesSources(c);
+        v.volume = muteRef.current.video || split ? 0 : c.volume;
         v.playbackRate = c.speed;
         now = c.at + Math.max(0, v.currentTime - c.start) / c.speed;
         if (v.currentTime >= c.end - 0.03 || v.ended) {
@@ -388,6 +412,7 @@ export default function Editor({
       if (now >= end - 0.001) {
         videos.current.forEach((o) => o.pause());
         audios.current.forEach((o) => o.pause());
+        sourceEls.current.forEach((o) => o.pause());
         tRef.current = end;
         setT(end);
         setPlaying(false);
@@ -399,6 +424,23 @@ export default function Editor({
       }
       tRef.current = now;
       setT(now);
+      const cur = idx >= 0 ? p.clips[idx] : undefined;
+      const curV = cur && videos.current.get(cur.path);
+      const playingSources = new Set<HTMLAudioElement>();
+      if (cur && curV && !curV.paused && mixesSources(cur) && !muteRef.current.video) {
+        for (const src of cur.sources ?? []) {
+          const el = sourceEls.current.get(`${cur.path}#${src.index}`);
+          if (!el) continue;
+          playingSources.add(el);
+          el.volume = Math.min(1, cur.volume * src.volume);
+          el.playbackRate = cur.speed;
+          if (el.paused) {
+            el.currentTime = curV.currentTime;
+            void el.play().catch(() => undefined);
+          } else if (Math.abs(el.currentTime - curV.currentTime) > 0.15) el.currentTime = curV.currentTime;
+        }
+      }
+      sourceEls.current.forEach((el) => !playingSources.has(el) && !el.paused && el.pause());
       for (const a of p.audio) {
         const el = audios.current.get(a.id);
         if (!el) continue;
@@ -795,6 +837,19 @@ export default function Editor({
               </div>
             )}
           </div>
+          {paths.flatMap((p) =>
+            (tracksOf[p] ?? []).map((tr) => (
+              <audio
+                key={`${p}#${tr.index}`}
+                ref={(el) => {
+                  if (el) sourceEls.current.set(`${p}#${tr.index}`, el);
+                  else sourceEls.current.delete(`${p}#${tr.index}`);
+                }}
+                src={tr.url}
+                preload="auto"
+              />
+            )),
+          )}
           {project.audio.map((a) =>
             srcs[a.path] ? (
               <audio
@@ -857,6 +912,25 @@ export default function Editor({
                 />
                 <span className="mono">{Math.round((selClip?.volume ?? selAudio?.volume ?? 1) * 100)}%</span>
               </label>
+              {selClip?.sources?.map((src) => (
+                <label key={src.index} className="ed-vol ed-src" title={`${src.name}: its own track in this clip`}>
+                  {src.name}
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(src.volume * 100)}
+                    onPointerDown={begin}
+                    onChange={(e) => {
+                      const v = Number(e.target.value) / 100;
+                      live((p) => ({ ...p, clips: p.clips.map((c) => (c.id === selClip.id ? { ...c, sources: c.sources?.map((x) => (x.index === src.index ? { ...x, volume: v } : x)) } : c)) }));
+                    }}
+                    onPointerUp={() => commit((p) => ({ ...p }))}
+                    onKeyUp={() => commit((p) => ({ ...p }))}
+                  />
+                  <span className="mono">{Math.round(src.volume * 100)}%</span>
+                </label>
+              ))}
               {selClip && (
                 <>
                   <span className="ed-sep" />

@@ -256,6 +256,12 @@ export async function audioFileSrc(path: string): Promise<string> {
   return tauriInvoke<string>("play_audio_in_app", { path });
 }
 
+/** A clip's own source tracks (game, mic, Discord...), each playable by itself. Empty for clips with one mixed track. */
+export async function clipSourceTracks(path: string): Promise<{ index: number; name: string; url: string }[]> {
+  if (!isDesktop || !/\.mp4$/i.test(path)) return [];
+  return tauriInvoke("clip_source_tracks", { path });
+}
+
 /** An audio file's length and its sound as peaks (0..1) for the timeline. */
 export async function audioFileInfo(path: string): Promise<{ durationSec: number | null; peaks: number[] }> {
   if (!isDesktop) throw NEEDS_APP("Adding audio");

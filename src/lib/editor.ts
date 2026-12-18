@@ -19,7 +19,19 @@ export interface VClip {
   /** 0..1 */
   volume: number;
   speed: Speed;
+  /** The clip's own source tracks (game, mic, Discord...) with their volumes 0..1. Missing for clips with one mixed track. */
+  sources?: SourceTrack[];
 }
+
+/** One of a clip's source tracks: its audio stream in the file (0 is track 1, everything). */
+export interface SourceTrack {
+  index: number;
+  name: string;
+  volume: number;
+}
+
+/** Whether the clip's sound comes from its source tracks (one was turned up or down) instead of track 1. */
+export const mixesSources = (c: VClip) => Boolean(c.sources?.some((s) => Math.abs(s.volume - 1) > 1e-3));
 
 /** An audio file on audio track 1 or 2. */
 export interface AClip {
@@ -197,7 +209,7 @@ export function placeAudio(audio: AClip[], at: number, len: number, prefer: 1 | 
 export function exportPayload(p: Project) {
   return {
     name: p.name,
-    clips: byTime(p.clips).map((c) => ({ path: c.path, at: c.at, start: c.start, end: c.end, volume: c.volume, speed: c.speed })),
+    clips: byTime(p.clips).map((c) => ({ path: c.path, at: c.at, start: c.start, end: c.end, volume: c.volume, speed: c.speed, sources: (c.sources ?? []).map((s) => ({ index: s.index, volume: s.volume })) })),
     audio: p.audio.map((a) => ({ path: a.path, at: a.at, start: a.start, end: a.end, volume: a.volume })),
   };
 }

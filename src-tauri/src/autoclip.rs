@@ -647,6 +647,7 @@ fn clip_moment(m: &MatchSummary, moment: &Moment, me: &str, agent: &str, pieces:
     let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"].iter().map(|s| s.to_string()).collect();
     args.push(list_file.to_string_lossy().into_owned());
     args.extend(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"].iter().map(|s| s.to_string()));
+    args.extend(crate::tracks::names_args(&crate::tracks::current_or(settings)));
     if ext == "mp4" {
         args.extend(["-movflags", "+faststart"].iter().map(|s| s.to_string()));
     }

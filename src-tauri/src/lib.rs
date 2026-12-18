@@ -29,6 +29,7 @@ mod settings;
 mod start_menu;
 mod streamers;
 mod tools;
+mod tracks;
 mod updater;
 mod valolog;
 mod waveform;
@@ -947,6 +948,28 @@ async fn audio_peaks(app: AppHandle, state: State<'_, AppState>, path: String) -
     tauri::async_runtime::spawn_blocking(move || waveform::read(&ff, &clip)).await.map_err(|e| e.to_string())?
 }
 
+/// A clip's own source tracks (game, mic, Discord...), each as a link the
+/// editor's player can play by itself. Empty for clips with one mixed track.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceTrack {
+    /// Audio stream index in the clip (0 is track 1, the full mix).
+    index: usize,
+    name: String,
+    url: String,
+}
+
+#[tauri::command]
+async fn clip_source_tracks(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<Vec<SourceTrack>, String> {
+    let (_root, clip, _info, ff, _enc) = edit_inputs(&app, &state, &path)?;
+    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("tracks");
+    let files = tauri::async_runtime::spawn_blocking(move || tracks::source_files(&ff, &clip, &dir, run_ffmpeg)).await.map_err(|e| e.to_string())??;
+    files
+        .into_iter()
+        .map(|(index, name, file)| Ok(SourceTrack { index, name, url: clipserve::url_for(file).ok_or("The player's clip server isn't running.")? }))
+        .collect()
+}
+
 /// Lets the editor's player read an audio file you picked (and nothing else
 /// on disk): returns a link from CrossPOV's own clip server.
 #[tauri::command]
@@ -1045,7 +1068,7 @@ async fn export_edit(app: AppHandle, state: State<'_, AppState>, project: montag
         for (c, file) in project.clips.iter().zip(clip_files) {
             let (s, has_audio) = montage::probe(&describe(&file));
             size = size.or(s);
-            inputs.push(montage::ClipIn { file, at: c.at, start: c.start, end: c.end, volume: c.volume, speed: c.speed, has_audio });
+            inputs.push(montage::ClipIn { file, at: c.at, start: c.start, end: c.end, volume: c.volume, speed: c.speed, has_audio, sources: c.sources.clone() });
         }
         let audio: Vec<_> = project
             .audio
@@ -1473,6 +1496,7 @@ pub fn run() {
             play_clip_in_app,
             scrub_proxy,
             audio_peaks,
+            clip_source_tracks,
             play_audio_in_app,
             audio_file_info,
             export_edit,

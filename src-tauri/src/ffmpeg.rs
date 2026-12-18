@@ -230,6 +230,8 @@ pub fn faststart_args(input: &Path, out: &Path) -> Vec<String> {
     let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-i"].iter().map(|s| s.to_string()).collect();
     a.push(input.to_string_lossy().into_owned());
     a.extend(["-map", "0", "-c", "copy", "-movflags", "+faststart"].iter().map(|s| s.to_string()));
+    // Names each audio track ("Everything", "Game", "Mic", ...) for editors.
+    a.extend(crate::tracks::name_args());
     a.push(out.to_string_lossy().into_owned());
     a
 }
