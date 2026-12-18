@@ -40,6 +40,22 @@ class AgentsTest(unittest.TestCase):
         self.assertEqual(A.identify(lambda t: jett, [1, 2, 3, 4], cands)[0], "Jett")
         self.assertIsNone(A.identify(lambda t: jett if t < 3 else None, [1, 2, 3, 4], cands)[0], "two frames aren't enough")
 
+    def test_a_sweep_allows_for_spectated_teammates(self):
+        self.assertEqual(A.sweep_verdict({"Jett": 9, "Sova": 3, "Reyna": 1}), "Jett")
+        self.assertIsNone(A.sweep_verdict({"Jett": 6, "Sova": 4}), "not a clear lead")
+        self.assertIsNone(A.sweep_verdict({"Jett": 4}), "too few frames")
+        jett, cands = frame("hud_jett.jpg"), team("Omen", "Jett", "Sage")
+        blank = Image.new("RGB", (1280, 720), (90, 90, 90))
+        # Most frames in menus or unreadable, a third with the HUD: still enough.
+        agent, detail = A.identify_sweep(lambda t: jett if int(t) % 3 == 0 else blank, [float(i) for i in range(18)], cands)
+        self.assertEqual((agent, detail["votes"]), ("Jett", {"Jett": 6}))
+
+    def test_sweep_moments_cover_the_match(self):
+        ms = A.sweep_moments(100.0, 1000.0)
+        self.assertEqual(len(ms), 40)
+        self.assertTrue(100 < ms[0] < 125 and 1075 < ms[-1] < 1100)
+        self.assertEqual(len(A.sweep_moments(0.0, 5000.0)), A.SWEEP_MAX)
+
     def test_only_moments_with_the_whole_team_alive(self):
         lineup = [Lineup("Jett", [150_000]), Lineup("Omen", [])]
         moments = A.safe_moments([0, 100_000, 200_000], lineup)

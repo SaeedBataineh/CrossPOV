@@ -244,6 +244,53 @@ def identify(grab, moments_s: list[float], candidates: dict[str, list[np.ndarray
     return None, detail
 
 
+# The fallback when the timed moments don't settle it (their stream delay
+# guessed wrong puts them in buy menus or deaths): frames all through the
+# match. Some show a teammate (spectating after a death), so the streamer's
+# own agent must clearly lead rather than nearly always win.
+SWEEP_EVERY_S = 25
+SWEEP_MAX = 48
+SWEEP_MIN_VOTES = 5
+SWEEP_MIN_SHARE = 0.6
+SWEEP_LEAD = 2.0  # times the runner-up's votes
+
+
+def sweep_moments(from_s: float, length_s: float, every_s: float = SWEEP_EVERY_S, most: int = SWEEP_MAX) -> list[float]:
+    """Evenly spread times from `from_s` over `length_s` seconds."""
+    n = max(1, min(most, int(length_s // every_s)))
+    step = length_s / n
+    return [from_s + step * (i + 0.5) for i in range(n)]
+
+
+def sweep_verdict(votes: dict[str, int]) -> str | None:
+    """The agent of a sweep's votes, if it clearly leads."""
+    ranked = sorted(votes.values(), reverse=True)
+    if not ranked:
+        return None
+    agent = max(votes, key=votes.get)
+    top, second, total = ranked[0], (ranked[1] if len(ranked) > 1 else 0), sum(ranked)
+    if top >= SWEEP_MIN_VOTES and top >= SWEEP_MIN_SHARE * total and top >= SWEEP_LEAD * second:
+        return agent
+    return None
+
+
+def identify_sweep(grab, moments_s: list[float], candidates: dict[str, list[np.ndarray]]) -> tuple[str | None, dict]:
+    """Like identify, over a whole-match sweep (spectated teammates allowed for)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    if len(candidates) < 2:
+        return None, {"reason": "need at least two candidates"}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        frames = list(pool.map(grab, moments_s))
+    votes: dict[str, int] = {}
+    for f in frames:
+        v = frame_vote(frame_scores(f, candidates)) if f is not None else None
+        if v:
+            votes[v] = votes.get(v, 0) + 1
+    detail = {"sweep": True, "frames": sum(f is not None for f in frames), "votes": votes}
+    return sweep_verdict(votes), detail
+
+
 def team_candidates(all_icons: dict[str, list[np.ndarray]], team: list[Lineup]) -> dict[str, list[np.ndarray]]:
     """Icons of the team's agents, by the match's agent names. Empty if any is unknown or repeated."""
     by_key = {key(n): m for n, m in all_icons.items()}

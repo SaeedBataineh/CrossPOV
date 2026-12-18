@@ -446,9 +446,15 @@ def which_agent(playlist, offset, shift, rounds, lineup, ffmpeg, grab=None) -> s
         if not candidates:
             return None
         starts = [r.start_ms for r in rounds if r.start_ms is not None]
+        grab = grab or (lambda t: frame_at(playlist, t, ffmpeg))
         moments = [offset + ms / 1000 + shift for ms in agents.safe_moments(starts, lineup)]
-        agent, detail = agents.identify(grab or (lambda t: frame_at(playlist, t, ffmpeg)), moments, candidates)
+        agent, detail = agents.identify(grab, moments, candidates)
         print(f"which agent: {agent} {detail}", flush=True)
+        if agent is None and starts:
+            # The shift may be off (a stream delay that wasn't measured): look all through the match instead.
+            length_s = (max(starts) - min(starts)) / 1000 + 100
+            agent, detail = agents.identify_sweep(grab, agents.sweep_moments(offset + min(starts) / 1000 + shift, length_s), candidates)
+            print(f"which agent (sweep): {agent} {detail}", flush=True)
         return agent
     except Exception as e:  # never blocks the find itself
         print(f"which agent failed: {e}", flush=True)
