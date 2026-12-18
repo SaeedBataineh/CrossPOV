@@ -222,7 +222,14 @@ def read_frame(img: Image.Image) -> tuple[int, int] | None:
     return int(got[0]), int(got[1])
 
 
-def check_points(rounds: list[Round], teams: tuple[str, str], team: str, want: int = 4) -> list[tuple[int, tuple[int, int]]]:
+# Moments read per delay, and how many must agree (none may differ). Lopsided
+# games share their early scores (1-3, 2-6...), so a few moments can fit
+# another match: a real case had 3 of 4 fit and the 4th unreadable.
+CHECK_POINTS = 8
+MIN_AGREED = 5
+
+
+def check_points(rounds: list[Round], teams: tuple[str, str], team: str, want: int = CHECK_POINTS) -> list[tuple[int, tuple[int, int]]]:
     """(game time ms, expected (left, right)) at a few rounds with different scores, spread over the match."""
     other = teams[1] if team == teams[0] else teams[0]
     timeline = score_timeline(rounds, teams)
@@ -259,7 +266,7 @@ def verify(playlist: str, offset_s: float, rounds: list[Round], teams: tuple[str
                 continue  # scoreboard hidden at that moment (menu, overlay): no evidence either way
             checked += 1
             agreed += got == expected
-        if checked >= 2 and agreed == checked and agreed >= min(3, len(points)):
+        if checked >= 2 and agreed == checked and agreed >= min(MIN_AGREED, len(points) - 1, max(3, len(points) // 2 + 1)):
             fits.append(Verdict(True, delay, checked, agreed))
         elif fits:
             break  # past the delays that fit
