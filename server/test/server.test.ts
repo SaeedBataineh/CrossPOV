@@ -564,16 +564,27 @@ test("a name-only link to a channel streaming another game isn't shown, saved, o
     SCANNER_KEY: SKEY,
   };
   const start = Date.parse("2026-11-24T19:00:00.000Z"); // SAMPLE's start
-  const run = async (game: string, link: { source: string }) => {
+  // With `verdict`: a match long enough for the scanner to check, answering this about the channel's VOD.
+  const run = async (game: string, link: { source: string }, verdict?: string, id = MATCH_ID) => {
+    const data: HMatch = verdict
+      ? {
+          ...SAMPLE,
+          metadata: { ...SAMPLE.metadata!, match_id: id },
+          rounds: [0, 1, 2, 3, 4].map((r) => ({ id: r, winning_team: r % 2 ? "Red" : "Blue" })),
+          kills: [0, 1, 2, 3, 4].map((r) => ({ round: r, time_in_match_in_ms: r * 100_000 + 60_000, time_in_round_in_ms: 55_000, killer: { puuid: "me" }, victim: { puuid: "st" }, weapon: { name: "Vandal" } })),
+        }
+      : SAMPLE;
     const scanner: Record<string, Record<string, unknown>> = {};
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       const reply = (data: unknown) => Response.json({ data });
-      if (url.host === "upstream.test") return Response.json({ data: SAMPLE });
+      if (url.host === "upstream.test") return Response.json({ data });
       if (url.host === "vps.test:8787") {
         scanner[url.pathname] = await openedRequest(init, url.pathname);
         if (url.pathname === "/links/lookup") return sealedAnswer(init, { links: [{ puuid: "st", login: "streamer_two", userId: "5", kind: "main", ...link }] });
+        if (url.pathname === "/match") return sealedAnswer(init, { status: "done", streams: [] });
+        if (url.pathname === "/verify" && verdict) return sealedAnswer(init, { status: "done", verdict, shiftSec: 71 });
         return sealedAnswer(init, url.pathname === "/links/forget" ? { removed: 1 } : { saved: 1 });
       }
       if (url.host === "id.test") return Response.json({ access_token: "tok", expires_in: 3600 });
@@ -585,7 +596,7 @@ test("a name-only link to a channel streaming another game isn't shown, saved, o
       throw new Error("unexpected " + url);
     }) as typeof fetch;
     try {
-      const res = await handleApi(new Request(`https://crosspov.test/api/match/eu/${MATCH_ID}/streamers?me=me`), env);
+      const res = await handleApi(new Request(`https://crosspov.test/api/match/eu/${id}/streamers?me=me`), env);
       return { status: res.status, body: (await res.json()) as { streamers: { channel: { login: string } }[] }, scanner };
     } finally {
       globalThis.fetch = realFetch;
@@ -609,6 +620,16 @@ test("a name-only link to a channel streaming another game isn't shown, saved, o
   assert.deepEqual(valorant.body.streamers.map((s) => s.channel.login), ["streamer_two"]);
   assert.equal(valorant.scanner["/links/forget"], undefined);
   assert.deepEqual((valorant.scanner["/links/save"]?.links as { login: string }[]).map((l) => l.login), ["streamer_two"]);
+
+  // The reported case: a saved (scoreboard) link to a channel streaming VALORANT,
+  // but another match: its VOD's scoreboard shows other scores.
+  const elsewhere = await run("VALORANT", { source: "scoreboard" }, "different", "0b6d5e1f-1a2b-4c3d-8e9f-0123456789b1");
+  assert.equal(elsewhere.scanner["/verify"]?.mode, "check", "every found channel's VOD must show this match");
+  assert.deepEqual(elsewhere.body.streamers, [], "not clipped");
+  assert.deepEqual(elsewhere.scanner["/links/forget"], { links: [{ puuid: "st", login: "streamer_two", proven: true }] }, "and no longer linked");
+  const confirmedAgain = await run("VALORANT", { source: "scoreboard" }, "match", "0b6d5e1f-1a2b-4c3d-8e9f-0123456789b2");
+  assert.deepEqual(confirmedAgain.body.streamers.map((s) => s.channel.login), ["streamer_two"]);
+  assert.equal(confirmedAgain.scanner["/links/forget"], undefined);
 });
 
 test("a scanner find whose HUD showed their agent becomes that player's streamer, with nobody asked to pick", async () => {

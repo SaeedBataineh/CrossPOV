@@ -202,6 +202,13 @@ class ApiTest(unittest.TestCase):
         finally:
             server.shutdown()
 
+    def test_a_link_proven_wrong_is_forgotten_unless_submitted(self):
+        self.store.save_links([{"puuid": "p1", "login": "keek", "userId": "1", "kind": "main", "source": "scoreboard"},
+                               {"puuid": "p2", "login": "mine", "userId": "2", "kind": "main", "source": "submitted"}])
+        self.assertEqual(self.store.forget_links([{"puuid": "p1", "login": "keek"}]), 0, "not proven: only name links go")
+        self.assertEqual(self.store.forget_links([{"puuid": "p1", "login": "keek", "proven": True}, {"puuid": "p2", "login": "mine", "proven": True}]), 1)
+        self.assertEqual([l["login"] for l in self.store.links_for(["p1", "p2"])], ["mine"])
+
     def test_forgetting_a_channel_by_hand(self):
         self.store.save_links([{"puuid": "a", "login": "deku", "kind": "main", "source": "name"},
                                {"puuid": "b", "login": "deku", "kind": "smurf", "source": "scoreboard"},

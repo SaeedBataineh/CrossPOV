@@ -320,7 +320,7 @@ export async function scannerSaveLinks(env: ScannerEnv, links: (KnownLink & { so
  * like the player, seen streaming another game while that player played this
  * match. The VPS only ever drops a link saved from a name.
  */
-export async function scannerForgetLinks(env: ScannerEnv, links: { puuid: string; login: string }[]): Promise<void> {
+export async function scannerForgetLinks(env: ScannerEnv, links: { puuid: string; login: string; proven?: boolean }[]): Promise<void> {
   if (!env.SCANNER_URL || !env.SCANNER_KEY || !links.length) return;
   try {
     await call(env, "POST", "/links/forget", JSON.stringify({ links: links.slice(0, 20) }), 4000);
