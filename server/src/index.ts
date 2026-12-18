@@ -324,7 +324,19 @@ async function streamers(region: string, id: string, url: URL, env: Env, ctx?: E
           return { ...s, verify };
         }
         if (!s.vod || !team || (myTeam && team === myTeam)) return s;
-        return { ...s, verify: await scannerVerify(env, match, s.channel.login, team, "shift") };
+        // Every channel found by name or a saved link is checked against its
+        // VOD's scoreboard before it's clipped: a saved link can be wrong (a
+        // channel streaming someone else's match was once tied to this player),
+        // and being live with VALORANT doesn't mean this match.
+        const verify = await scannerVerify(env, match, s.channel.login, team, "check");
+        if (verify.verdict === "different" || verify.verdict === "otherTeam") {
+          // Their VOD showed other scores: not this player's channel, so stop linking them.
+          const forget = scannerForgetLinks(env, [{ puuid: s.puuid, login: s.channel.login.toLowerCase(), proven: true }]);
+          if (ctx) ctx.waitUntil(forget);
+          else await forget;
+          return null;
+        }
+        return { ...s, verify };
       }),
     )
   ).filter((s) => s !== null);

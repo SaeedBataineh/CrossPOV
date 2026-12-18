@@ -16,9 +16,10 @@ POST /links/lookup  {"puuids": [...]} -> {"links": [{puuid, login, userId, kind,
               known Twitch channels of these players (mains and smurfs).
 POST /links/save    {"links": [{puuid, login, userId, kind, source}]}: saves
               links the server has checked. Kept permanently.
-POST /links/forget  {"links": [{puuid, login}]} -> {"removed": n}: drops links
+POST /links/forget  {"links": [{puuid, login, proven?}]} -> {"removed": n}: drops links
               saved only from a name match, once that channel was seen
-              streaming another game during the player's match.
+              streaming another game during the player's match; with
+              "proven" (their VOD showed other scores), any but submitted ones.
 POST /live    {"startedAt" (ms), "decided": [{"atMs", "won": "ally"|"enemy"}]}:
               a CrossPOV user's match score so far (from their game, no ids).
               Streams whose readings fit it cleanly and that save no VOD are

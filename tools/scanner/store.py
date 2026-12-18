@@ -120,14 +120,20 @@ class Store:
         return saved
 
     def forget_links(self, links: list[dict]) -> int:
-        """Drops links saved only from a name match ({puuid, login}): the server saw
-        that channel stream another game while the player was in a VALORANT match.
-        Links confirmed another way (scoreboard, submitted) are kept. Returns rows removed."""
+        """Drops links ({puuid, login}) shown wrong. Without "proven": links saved
+        only from a name match, whose channel streamed another game while the
+        player was in a VALORANT match; links confirmed another way are kept.
+        With "proven": true (their VOD's scoreboard showed other scores during
+        the player's match), any link but one a user submitted. Returns rows removed."""
         removed = 0
         with self.lock, self.connect() as db:
             for l in links[:20]:
                 puuid, login = str(l.get("puuid", "")), str(l.get("login", "")).lower()
-                removed += db.execute("DELETE FROM links WHERE puuid = ? AND login = ? AND source = 'name'", (puuid, login)).rowcount
+                keep = "submitted" if l.get("proven") is True else None
+                if keep:
+                    removed += db.execute("DELETE FROM links WHERE puuid = ? AND login = ? AND source != ?", (puuid, login, keep)).rowcount
+                else:
+                    removed += db.execute("DELETE FROM links WHERE puuid = ? AND login = ? AND source = 'name'", (puuid, login)).rowcount
         return removed
 
     def forget_channel(self, login: str, name_only: bool = False) -> int:
