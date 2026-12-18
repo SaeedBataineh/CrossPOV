@@ -199,7 +199,7 @@ export function MatchCard({
   // (sub-only VOD, no VOD) is one line in the header instead of empty boxes.
   const cards = fights.filter((f) => clipFor(f) || f.status.tone === "warn" || f.status.tone === "purple");
   const issues = liveList.map((p) => live.get(p.puuid)!).filter((l) => l.tone === "bad").map((l) => `${l.name}: ${l.text}`);
-  const note = checked && liveList.length ? (issues.length ? issues.join(", ") : !fights.length && me ? "you didn't fight the streamers" : "") : "";
+  const note = checked && liveList.length ? issues.join(", ") : "";
 
   // Cards: each fight with a streamer (both sides when you saved it too), then your other clips.
   const paired = new Set<string>();
@@ -299,9 +299,6 @@ export function MatchCard({
       </div>
 
       {tiles.length > 0 && <div className="gallery border-t border-white/[0.05] px-4 pt-4 pb-5">{tiles}</div>}
-      {match.autoClipNote && (tiles.length === 0 || !/saved$/.test(match.autoClipNote)) && (
-        <p className="muted small mx-4 mt-0 mb-4">{match.autoClipNote}</p>
-      )}
 
       <div className={open ? "expand open" : "expand"} inert={!open}>
         <div className="expand-inner">
