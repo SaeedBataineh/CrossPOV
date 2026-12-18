@@ -7,7 +7,7 @@ import { matchTimeAgo } from "../lib/useMatches";
 import { TwitchIcon } from "./Icons";
 import { Avatar, cardMeta, cardTitle, GalleryCard, PendingCard } from "./ui";
 import { MapThumb } from "./ValorantArt";
-import { PostMatchScoreboard, RoundTimeline } from "./PostMatch";
+import { PostMatchScoreboard } from "./PostMatch";
 
 /** What we know about one player being a streamer, from the app or the website demo. */
 interface Live {
@@ -175,7 +175,6 @@ export function MatchCard({
     }
     fights.sort((a, b) => a.round - b.round);
   }
-  const fightRounds = new Set(fights.map((f) => f.round));
   const clipFor = (f: Fight) =>
     clips.find(
       (c) =>
@@ -328,9 +327,7 @@ export function MatchCard({
             </div>
           )}
           {children}
-          <PostMatchScoreboard match={match} me={me} streamers={live}>
-            <RoundTimeline match={match} me={me} fightRounds={fightRounds} />
-          </PostMatchScoreboard>
+          <PostMatchScoreboard match={match} me={me} streamers={live} />
           {!me && <p className="muted" style={{ margin: 0 }}>Your Riot ID isn't in this match, so your fights can't be shown.</p>}
           {actions}
         </div>

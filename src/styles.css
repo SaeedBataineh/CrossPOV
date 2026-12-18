@@ -716,19 +716,6 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .vs-score i { font-style: normal; color: var(--dim); }
 .vs-mode { margin-left: auto; font-size: 13px; color: var(--muted); }
 
-/* Round timeline: your wins on top, theirs below, a gap at halftime. */
-.vs-timeline { display: flex; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow-x: auto; }
-.vs-tl-labels { display: grid; grid-template-rows: 24px 18px 24px; align-items: center; font-size: 12px; font-weight: 600; color: var(--muted); }
-.vs-tl-rounds { display: flex; gap: 3px; }
-.vs-round { display: grid; grid-template-rows: 24px 18px 24px; width: 28px; flex: none; }
-.vs-round.half { margin-left: 10px; }
-.vs-win { display: grid; place-items: center; border-radius: 6px; background: var(--raised); color: transparent; }
-.vs-win.ally.on { background: rgba(63, 208, 127, 0.16); color: var(--win); }
-.vs-win.enemy.on { background: rgba(255, 92, 92, 0.15); color: var(--loss); }
-.vs-num { display: grid; place-items: center; font-size: 11px; font-weight: 600; color: var(--dim); font-variant-numeric: tabular-nums; }
-.vs-round.streamer .vs-num { color: #fff; }
-.vs-round.streamer { background: linear-gradient(var(--accent-bg), var(--accent-bg)) center / 100% 18px no-repeat; border-radius: 4px; }
-
 /* One table per team, in the app's panels. */
 .vs-table { width: 100%; table-layout: fixed; border-collapse: collapse; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; font-variant-numeric: tabular-nums; }
 .vs-table th { padding: 10px 12px; font-size: 12px; font-weight: 600; color: var(--muted); text-align: center; border-bottom: 1px solid var(--line); }
@@ -780,11 +767,8 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .expand.open .match-details { opacity: 1; transition-duration: 240ms; }
 @starting-style { .expand.open .match-details { opacity: 0; } }
 
-/* The match replays: rounds fill in left to right, then each team's rows. */
-@keyframes round-in { from { opacity: 0; transform: scale(0.6); } to { opacity: 1; transform: none; } }
+/* The match replays: each team's rows slide in. */
 @keyframes row-in { from { opacity: 0; transform: translateX(-8px); } to { opacity: 1; transform: none; } }
-/* Capped so long (overtime) matches still settle in about half a second. */
-.expand.open .vs-win.on { animation: round-in 240ms var(--ease-out) both; animation-delay: calc(min(var(--i, 0), 14) * 14ms + 100ms); }
 .expand.open .vs-row { animation: row-in 240ms var(--ease-out) both; animation-delay: calc(min(var(--i, 0), 6) * 25ms + 160ms); }
 
 /* Feedback: the star and the tick pop, Copy for Discord confirms with a check. */
@@ -797,7 +781,7 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 @media (prefers-reduced-motion: reduce) {
   .page-enter, .stagger > *, .gallery > * { animation: fade-in 160ms ease-out both; }
   .expand, .expand.open { transition: none; }
-  .expand.open .vs-win.on, .expand.open .vs-row { animation: fade-in 160ms ease-out both; animation-delay: 0ms; }
+  .expand.open .vs-row { animation: fade-in 160ms ease-out both; animation-delay: 0ms; }
   .gstar.on svg, .gsel[aria-checked="true"] svg, .gbtn.discord.done svg { animation: none; }
   .gcard:hover .gthumb img { transform: none; }
 }

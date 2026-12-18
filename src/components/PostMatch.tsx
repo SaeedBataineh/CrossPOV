@@ -1,4 +1,3 @@
-import { Diamond, Skull } from "@phosphor-icons/react";
 import type { CSSProperties, ReactNode } from "react";
 import type { MatchPlayer, MatchSummary } from "../lib/backend";
 import { TwitchIcon } from "./Icons";
@@ -6,62 +5,13 @@ import { AgentIcon } from "./ValorantArt";
 
 /*
  * The match details, laid out like VALORANT's post-match screen (result and
- * score, a two-row round timeline, each team's scoreboard) but drawn in the
+ * score, each team's scoreboard) but drawn in the
  * app's own panels, type and colours.
  */
 
 interface Streamer {
   login: string;
   name: string;
-}
-
-/** Who won each round and how, from your team's side (or team A's when you aren't in the match). */
-function roundsOf(match: MatchSummary, ally: string) {
-  const teamOf = new Map(match.players.map((p) => [p.puuid, p.team]));
-  return match.rounds.map((r) => {
-    const deaths = match.kills.filter((k) => k.round === r.index);
-    const loser = r.winner ? match.teams.find((t) => t.id !== r.winner)?.id : undefined;
-    const lost = loser ? deaths.filter((k) => teamOf.get(k.victim) === loser).length : 0;
-    // Five deaths on the losing side is an elimination; anything else is a spike or time win, which the data can't tell apart.
-    const how: "elim" | "other" = lost >= 5 ? "elim" : "other";
-    return { index: r.index, side: !r.winner ? null : r.winner === ally ? ("ally" as const) : ("enemy" as const), how };
-  });
-}
-
-export function RoundTimeline({ match, me, fightRounds }: { match: MatchSummary; me?: MatchPlayer; fightRounds: Set<number> }) {
-  if (!match.rounds.length) return null;
-  const ally = me?.team ?? match.teams[0]?.id ?? "";
-  const rounds = roundsOf(match, ally);
-  const myKills = me ? match.kills.filter((k) => k.killer === me.puuid) : [];
-  const Icon = ({ how }: { how: "elim" | "other" }) => (how === "elim" ? <Skull size={16} weight="fill" aria-hidden /> : <Diamond size={14} weight="fill" aria-hidden />);
-
-  return (
-    <section className="vs-timeline" aria-label="Rounds">
-      <div className="vs-tl-labels" aria-hidden="true">
-        <span className="ally">{me ? "You" : "A"}</span>
-        <span />
-        <span className="enemy">{me ? "Them" : "B"}</span>
-      </div>
-      <div className="vs-tl-rounds">
-        {rounds.map((r, i) => {
-          const kills = myKills.filter((k) => k.round === r.index).length;
-          const half = i === 12 || (i >= 24 && i % 2 === 0);
-          return (
-            <div
-              key={r.index}
-              style={{ "--i": i } as CSSProperties}
-              className={`vs-round${half ? " half" : ""}${fightRounds.has(r.index) ? " streamer" : ""}`}
-              title={`Round ${r.index + 1}: ${r.side === "ally" ? "won" : r.side === "enemy" ? "lost" : "no result"}${r.side && r.how === "elim" ? " by elimination" : ""}${kills ? ` · ${kills} kill${kills === 1 ? "" : "s"}` : ""}${fightRounds.has(r.index) ? " · you fought a streamer" : ""}`}
-            >
-              <span className={`vs-win ally${r.side === "ally" ? " on" : ""}`}>{r.side === "ally" && <Icon how={r.how} />}</span>
-              <span className="vs-num">{r.index + 1}</span>
-              <span className={`vs-win enemy${r.side === "enemy" ? " on" : ""}`}>{r.side === "enemy" && <Icon how={r.how} />}</span>
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
 }
 
 export function PostMatchScoreboard({ match, me, streamers, children }: { match: MatchSummary; me?: MatchPlayer; streamers: Map<string, Streamer | null>; children?: ReactNode }) {
