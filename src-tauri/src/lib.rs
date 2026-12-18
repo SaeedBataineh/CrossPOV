@@ -17,6 +17,7 @@ mod games;
 mod icons;
 mod livescore;
 mod marksync;
+mod vodsync;
 mod matches;
 mod montage;
 mod net;

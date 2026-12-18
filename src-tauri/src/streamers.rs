@@ -490,6 +490,13 @@ pub struct PlayerState {
     /// Rough seconds until all their clips are saved (shown as "about 2 min left").
     #[serde(default)]
     pub eta_sec: Option<u64>,
+    /// How late this match is in their VOD, read from the VOD itself (their
+    /// kills in their kill feed, `vodsync`). Wins over `delay_sec`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vod_shift_sec: Option<f64>,
+    /// Whether reading `vod_shift_sec` was tried (it's tried once).
+    #[serde(default)]
+    pub vod_synced: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -759,6 +766,8 @@ pub fn merge_hits(state: &mut MatchStreamers, hits: Vec<StreamerHit>, m: &MatchS
                 delay_sec: 0.0,
                 checking: false,
                 eta_sec: None,
+                vod_shift_sec: None,
+                vod_synced: false,
             });
             if let (Some(v), Some(p)) = (&shift, state.players.last_mut()) {
                 apply_shift(p, v);
@@ -969,9 +978,11 @@ impl StreamerWorker {
         let named = |p: &PlayerState| [&p.channel.login, &p.channel.display_name].iter().any(|n| n.eq_ignore_ascii_case(streamer));
         let Some(p) = state.players.iter_mut().find(|p| named(p)) else { return };
         let fallback = || self.matches.list().into_iter().find(|m| m.id == match_id).map_or(crate::autoclip::GUESS_LATE_MS as f64 / 1000.0 + GUESS_STREAM_DELAY_S, |m| fallback_shift(&m));
-        let used = if p.delay_sec > 0.0 { p.delay_sec } else { fallback() };
+        let used = p.vod_shift_sec.unwrap_or_else(|| if p.delay_sec > 0.0 { p.delay_sec } else { fallback() });
         // At least a tenth of a second: 0 means "not measured" (the fallback).
         p.delay_sec = corrected_shift(used, nudge_sec);
+        // Lined up by hand wins over what was read from the VOD.
+        p.vod_shift_sec = p.vod_shift_sec.map(|_| p.delay_sec);
         let (login, delay) = (p.channel.login.clone(), p.delay_sec);
         crate::trail(&format!("streamer clips: {login} lined up by hand, {nudge_sec:+.1} s: shift {used:.1} -> {delay:.1} s"));
         self.store.put(&state);
@@ -1150,6 +1161,42 @@ impl StreamerWorker {
         *state = shared.into_inner().unwrap_or_else(|e| e.into_inner());
     }
 
+    /// Reads how late the match is in their VOD from the VOD itself (once per
+    /// streamer and match; again later if their live VOD hasn't reached their
+    /// kills yet). Returns the player as updated.
+    #[allow(clippy::too_many_arguments)]
+    fn read_vod_shift(&self, i: usize, m: &MatchSummary, p: &PlayerState, vod: &Vod, s: &Settings, tools: (&Path, &Path), shared: &Mutex<MatchStreamers>) -> PlayerState {
+        let (ytdlp, ff) = tools;
+        let guess = if p.delay_sec > 0.0 { p.delay_sec } else { fallback_shift(m) };
+        let recording = is_recording_url(&vod.url, &s.server_url);
+        if !recording && !is_twitch_vod_url(&vod.url) {
+            return p.clone(); // the download says why
+        }
+        let playlist = std::cell::OnceCell::new();
+        let fetch = |from: f64, to: f64, out: &Path| -> Result<(), String> {
+            let pl = playlist.get_or_init(|| if recording { Ok(vod.url.clone()) } else { fastvod::playlist_url(ytdlp, &vod.url, crate::vodsync::FORMAT) });
+            fastvod::fetch_clip(&agent(), pl.as_ref().map_err(|e| e.clone())?, from, to, ff, out)
+        };
+        let dir = std::env::temp_dir().join(format!("crosspov-vodsync-{}", file_safe(&p.channel.login, 40)));
+        let result = crate::vodsync::measure(m, &p.puuid, guess, vod.offset_sec, vod.available_sec(now_ms()), ff, &dir, &fetch);
+        let _ = fs::remove_dir_all(&dir);
+        let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let pl = &mut st.players[i];
+        match &result {
+            Ok(shift) => {
+                crate::trail(&format!("streamer clips: {}: read from their VOD, it's {shift:.1} s late (was guessing {guess:.1} s)", p.channel.login));
+                pl.vod_shift_sec = Some(*shift);
+                pl.vod_synced = true;
+            }
+            Err(why) if why == crate::vodsync::NOT_YET && vod.live => {}
+            Err(why) => {
+                crate::trail(&format!("streamer clips: {}: couldn't read the delay from their VOD ({why}), guessing {guess:.1} s", p.channel.login));
+                pl.vod_synced = true;
+            }
+        }
+        pl.clone()
+    }
+
     /// Clips one streamer's side of your fights. Holds the lock only to read
     /// or record progress, never while downloading.
     #[allow(clippy::too_many_arguments)]
@@ -1167,8 +1214,9 @@ impl StreamerWorker {
         let mut waiting = false;
         // Fast path: the VOD's chunk playlist, asked of yt-dlp once per streamer.
         let mut fast_playlist: Option<Result<String, String>> = None;
-        let measured = p.delay_sec > 0.0;
-        let late = if measured { p.delay_sec } else { fallback_shift(m) };
+        let p = if p.vod_synced { p } else { self.read_vod_shift(i, m, &p, &vod, s, (ytdlp, ff), shared) };
+        let measured = p.vod_shift_sec.is_some() || p.delay_sec > 0.0;
+        let late = p.vod_shift_sec.unwrap_or(if p.delay_sec > 0.0 { p.delay_sec } else { fallback_shift(m) });
         // A guessed shift can be off: take a little more on both sides.
         let pad = if measured { 0.0 } else { GUESS_PAD_S };
         let per_clip = *self.clip_secs.lock().unwrap_or_else(|e| e.into_inner());
@@ -1479,6 +1527,8 @@ mod tests {
             delay_sec: 0.0,
             checking: false,
             eta_sec: None,
+            vod_shift_sec: None,
+            vod_synced: false,
         };
         // Still reading their VOD: wait, download nothing.
         apply_verify(&mut p, &VerifyInfo { verdict: "pending".into(), delay_sec: None });
@@ -1638,6 +1688,8 @@ mod tests {
             delay_sec: 0.0,
             checking: false,
             eta_sec: Some(30),
+            vod_shift_sec: None,
+            vod_synced: false,
         };
         let mut other = MatchStreamers { players: vec![mk("x", 0, 0)], ..Default::default() };
         settle_stuck(&mut other, false);
