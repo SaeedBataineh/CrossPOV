@@ -46,6 +46,23 @@ class VerifyTest(unittest.TestCase):
         self.assertGreaterEqual(v.checked, 3, "readable but wrong scores still count as checked, so it's 'different', not 'unknown'")
         self.assertLess(v.agreed * 2, v.checked)
 
+    def test_a_lookalike_game_with_the_same_early_scores_is_rejected(self):
+        # The real case: another match whose score matched this one's at 3 of
+        # the moments read, the 4th unreadable. Its scores part ways later.
+        other = WINNERS[:6] + ["Red" if w == "Blue" else "Blue" for w in WINNERS[6:]]
+        timeline = score_timeline([Round(r.start_ms, w) for r, w in zip(ROUNDS, other)], TEAMS)
+        last_old_point = ROUNDS[8].start_ms + 25_000
+
+        def lookalike(_p, t, _f):
+            game_ms = (t - OFFSET) * 1000
+            cur = [x for x in timeline if x[0] <= game_ms]
+            if not cur or abs(game_ms - last_old_point) < 5_000:
+                return None
+            _, before, _ = cur[-1]
+            return (before["Red"], before["Blue"])
+
+        self.assertFalse(verify("pl", OFFSET, ROUNDS, TEAMS, "Red", "ff", grab=lookalike, read=read).ok)
+
     def test_wrong_team_is_rejected(self):
         self.assertFalse(verify("pl", OFFSET, ROUNDS, TEAMS, "Blue", "ff", grab=fake_vod("Red", 0), read=read).ok)
 
