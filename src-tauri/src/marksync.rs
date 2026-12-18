@@ -16,14 +16,14 @@ use crate::{
     ffmpeg::NoWindow,
 };
 
-const FPS: f64 = 30.0;
+pub(crate) const FPS: f64 = 30.0;
 const W: usize = 320;
 const H: usize = 150;
 /// Seconds looked at before and after each mark.
 const BEFORE: f64 = 2.0;
 const AFTER: f64 = 1.0;
 /// A new yellow-edged row: this many more yellow pixels (at 320x150).
-const MIN_RISE: f64 = 35.0;
+pub(crate) const MIN_RISE: f64 = 35.0;
 /// Marks whose kill-feed time agrees within this count together.
 const AGREE: f64 = 0.15;
 /// Moves smaller than this are left alone, and larger than this are distrusted.
@@ -31,7 +31,7 @@ const MIN_MOVE: f64 = 0.05;
 const MAX_MOVE: f64 = 2.0;
 
 /// The kill-feed area (top right of the screen), scaled to `W`x`H`, as RGB frames at `FPS`.
-fn feed_args(clip: &Path, from: f64, secs: f64) -> Vec<String> {
+pub(crate) fn feed_args(clip: &Path, from: f64, secs: f64) -> Vec<String> {
     [
         "-hide_banner", "-loglevel", "error", "-ss", &format!("{from:.3}"), "-i", &clip.to_string_lossy(), "-t", &format!("{secs:.3}"), "-an",
         "-vf", &format!("fps={FPS},crop=iw/3:ih*0.28:iw*2/3:ih*0.055,scale={W}:{H}"), "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
