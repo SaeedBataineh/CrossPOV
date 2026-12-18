@@ -795,12 +795,32 @@ pub fn corrected_shift(used: f64, nudge: f64) -> f64 {
     (used - nudge).clamp(0.1, 300.0)
 }
 
-/// Used when a VOD's shift couldn't be measured (scanner down, scoreboard
-/// hidden): the match clock starts about at agent select, so VODs run this
-/// much late plus the streamer's own delay. Measured: 74 and 87 s.
 /// Streamers downloaded at the same time.
 const PARALLEL_STREAMERS: usize = 3;
-const FALLBACK_SHIFT_S: f64 = 75.0;
+
+/// A streamer's usual broadcast delay, for a VOD whose shift couldn't be
+/// measured. Measured 2026-12-18 (cloudey, Corrode): 126.6 s shift with the
+/// match clock ~115 s after the match data's start, so ~11 s.
+const GUESS_STREAM_DELAY_S: f64 = 10.0;
+/// Extra seconds on each side of a clip whose shift is a guess, so the moment
+/// is in it even when the guess is off by that much.
+pub const GUESS_PAD_S: f64 = 15.0;
+
+/// Used when a VOD's shift couldn't be measured (scanner down, scoreboard
+/// hidden, not read yet): how late the match's moments are in VODs. The
+/// match clock starts after agent select and loading (this PC's VALORANT log
+/// says how long when it had the match, else the usual ~115 s), plus the
+/// streamer's own delay. It used to be a flat 75 s (measured in Nov 2026),
+/// which put a clip of a 2v4 in round 1 ~50 s early, in the buy phase.
+pub fn fallback_shift(m: &MatchSummary) -> f64 {
+    let measured = m.clock_source.as_deref().is_some_and(|s| s != "guess");
+    let zero = if measured { m.clock_zero_ms } else { None }.or_else(|| crate::autoclip::guess_zero(m));
+    let late = match (zero, crate::autoclip::started_ms(m)) {
+        (Some(z), Some(st)) if z >= st => ((z - st) as f64 / 1000.0).clamp(0.0, 240.0),
+        _ => crate::autoclip::GUESS_LATE_MS as f64 / 1000.0,
+    };
+    late + GUESS_STREAM_DELAY_S
+}
 
 // ---------- worker ----------
 
@@ -948,7 +968,8 @@ impl StreamerWorker {
         let mut state = self.store.get(match_id);
         let named = |p: &PlayerState| [&p.channel.login, &p.channel.display_name].iter().any(|n| n.eq_ignore_ascii_case(streamer));
         let Some(p) = state.players.iter_mut().find(|p| named(p)) else { return };
-        let used = if p.delay_sec > 0.0 { p.delay_sec } else { FALLBACK_SHIFT_S };
+        let fallback = || self.matches.list().into_iter().find(|m| m.id == match_id).map_or(crate::autoclip::GUESS_LATE_MS as f64 / 1000.0 + GUESS_STREAM_DELAY_S, |m| fallback_shift(&m));
+        let used = if p.delay_sec > 0.0 { p.delay_sec } else { fallback() };
         // At least a tenth of a second: 0 means "not measured" (the fallback).
         p.delay_sec = corrected_shift(used, nudge_sec);
         let (login, delay) = (p.channel.login.clone(), p.delay_sec);
@@ -1146,11 +1167,14 @@ impl StreamerWorker {
         let mut waiting = false;
         // Fast path: the VOD's chunk playlist, asked of yt-dlp once per streamer.
         let mut fast_playlist: Option<Result<String, String>> = None;
-        let late = if p.delay_sec > 0.0 { p.delay_sec } else { FALLBACK_SHIFT_S };
+        let measured = p.delay_sec > 0.0;
+        let late = if measured { p.delay_sec } else { fallback_shift(m) };
+        // A guessed shift can be off: take a little more on both sides.
+        let pad = if measured { 0.0 } else { GUESS_PAD_S };
         let per_clip = *self.clip_secs.lock().unwrap_or_else(|e| e.into_inner());
         {
             let mut st = lock();
-            st.players[i].eta_sec = eta(&windows, &st.players[i].done, vod.offset_sec + late, vod.available_sec(now_ms()), per_clip);
+            st.players[i].eta_sec = eta(&windows, &st.players[i].done, vod.offset_sec + late + pad, vod.available_sec(now_ms()), per_clip);
             (self.listener)(&st, None);
         }
         for w in &windows {
@@ -1161,7 +1185,7 @@ impl StreamerWorker {
             crate::trail(&format!("streamer clip: {} round {}", p.channel.login, w.round + 1));
             // Agent select and their broadcast delay put each moment this much later in the VOD.
             let shift = vod.offset_sec + late;
-            let (from, to) = (shift + w.start, shift + w.end);
+            let (from, to) = (shift + (w.start - pad).max(0.0), shift + w.end + pad);
             if from < 0.0 {
                 continue; // Moment happened before their stream began.
             }
@@ -1215,7 +1239,7 @@ impl StreamerWorker {
                         moment: Some(w.label()),
                         map: Some(m.map.clone()),
                         match_id: Some(m.id.clone()),
-                        match_start_sec: Some(w.start),
+                        match_start_sec: Some(from - shift),
                         vod_url: Some(vod.url.clone()),
                         vod_start_sec: Some(from),
                         game: Some("VALORANT".into()),
@@ -1235,7 +1259,7 @@ impl StreamerWorker {
                     let pl = &mut st.players[i];
                     pl.done.push(w.key());
                     pl.clips += 1;
-                    pl.eta_sec = eta(&windows, &pl.done, vod.offset_sec + late, vod.available_sec(now_ms()), avg);
+                    pl.eta_sec = eta(&windows, &pl.done, vod.offset_sec + late + pad, vod.available_sec(now_ms()), avg);
                     if let Some(info) = info {
                         (self.listener)(&st, Some(&info));
                     }
@@ -1725,6 +1749,19 @@ mod tests {
         drop_unreported(&mut state, &[], &["b".into()]);
         let left: Vec<&str> = state.players.iter().map(|p| p.channel.login.as_str()).collect();
         assert_eq!(left, ["manual", "linked", "clipped", "started"]);
+    }
+
+    #[test]
+    fn a_guessed_vod_shift_follows_the_match_clock() {
+        use crate::matches::MatchRound;
+        let two = vec![MatchRound { index: 0, winner: None, start_ms: Some(55_000) }, MatchRound { index: 1, winner: None, start_ms: Some(150_000) }];
+        let m = MatchSummary { started_at: "2026-12-18T09:33:19Z".into(), rounds: two, ..Default::default() };
+        assert_eq!(fallback_shift(&m), 115.0 + GUESS_STREAM_DELAY_S, "VALORANT's log didn't have it: the usual agent select");
+        let start = crate::autoclip::started_ms(&m).unwrap();
+        let logged = MatchSummary { clock_zero_ms: Some(start + 100_000), clock_source: Some("rounds".into()), ..m.clone() };
+        assert_eq!(fallback_shift(&logged), 100.0 + GUESS_STREAM_DELAY_S, "this PC's log measured it");
+        let guessed = MatchSummary { clock_zero_ms: Some(start + 60_000), clock_source: Some("guess".into()), ..m };
+        assert_eq!(fallback_shift(&guessed), 115.0 + GUESS_STREAM_DELAY_S, "a saved guess isn't a measurement");
     }
 
     #[test]
