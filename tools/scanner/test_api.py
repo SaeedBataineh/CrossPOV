@@ -144,6 +144,9 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(judge(runner({"Blue": miss, "Red": miss}), TEAMS, "Blue")["verdict"], "different", "another game")
         self.assertEqual(judge(runner({"Blue": hidden, "Red": miss}), TEAMS, "Blue")["verdict"], "unknown", "HUD hidden: can't tell")
         self.assertEqual(judge(runner({"Blue": some, "Red": miss}), TEAMS, "Blue")["verdict"], "unknown", "mostly agrees: don't call it different")
+        lookalike = Verdict(False, 15, 8, 5, "only some scores matched")
+        self.assertEqual(judge(runner({"Blue": lookalike, "Red": miss}), TEAMS, "Blue")["verdict"], "different",
+                         "same early scores, then two moments of another game: not this match")
 
     def test_verify_request_runs_in_the_background(self):
         calls = []
