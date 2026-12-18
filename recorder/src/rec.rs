@@ -29,8 +29,10 @@ pub struct Profile {
     pub buffer_seconds: u32,
     /// "mp4" or "mkv".
     pub format: String,
-    /// A second track with everything but the mic (track 2).
-    pub separate_tracks: bool,
+    /// Audio tracks' names, track 1 (everything) first: one AAC track
+    /// each. Names show in MKV files (OBS's muxer writes them as titles).
+    #[serde(default)]
+    pub tracks: Vec<String>,
     /// Where saved replays go.
     pub replay_dir: PathBuf,
     /// Also record everything into this folder, in 5-minute pieces (CrossPOV
@@ -65,11 +67,17 @@ pub struct Capture {
     pub fps: u32,
     pub game_audio: Option<f32>,
     pub desktop_audio: bool,
-    pub apps: Vec<(String, f32)>,
+    /// (.exe, volume, own track 2-6 or 0).
+    pub apps: Vec<(String, f32, u32)>,
     pub mic: Option<f32>,
     pub mic_device: String,
     pub denoise_mic: bool,
-    pub separate_tracks: bool,
+    /// Own tracks (2-6, 0 for none) of the game's or desktop's sound and
+    /// the mic. Everything is on track 1 too.
+    #[serde(default)]
+    pub game_track: u32,
+    #[serde(default)]
+    pub mic_track: u32,
 }
 
 /// Set by libobs (on its own thread) when a saved replay is written.
@@ -141,9 +149,13 @@ pub fn pick_item(items: &[(String, String)], wanted: &str) -> Option<String> {
         .filter(|v| !v.is_empty() && v != "default")
 }
 
-/// Track mask: track 1 is bit 0.
-fn tracks(one: bool, two: bool) -> u32 {
-    u32::from(one) | (u32::from(two) << 1)
+/// OBS mixes at most this many audio tracks.
+pub const MAX_TRACKS: u32 = 6;
+
+/// Mixer mask for a source: track 1 (everything), plus its own track
+/// (2-6; anything else: none). Track 1 is bit 0.
+pub fn mask(own: u32) -> u32 {
+    1 | if (2..=MAX_TRACKS).contains(&own) { 1 << (own - 1) } else { 0 }
 }
 
 impl Recorder {
@@ -443,10 +455,9 @@ impl Recorder {
         };
 
         // Track 1: everything, mic included: it's the one players, phones,
-        // Discord and browsers play. Track 2 (separate tracks): the same
-        // without the mic, for editing your voice out. The mic used to be
-        // alone on track 2, so anyone with that default heard no voice.
-        let rest = tracks(true, cap.separate_tracks);
+        // Discord and browsers play. Each source is also on its own track
+        // (2-6) so video editors can mix them separately.
+        let rest = mask(cap.game_track);
         if let Some(vol) = cap.game_audio {
             if cap.desktop_audio {
                 let (_, s) = self.add("wasapi_output_capture", "Desktop sound", json!({ "device_id": "default" }))?;
@@ -457,9 +468,9 @@ impl Recorder {
             }
         }
         if !cap.desktop_audio {
-            for (i, (exe, vol)) in cap.apps.iter().enumerate() {
+            for (i, (exe, vol, own)) in cap.apps.iter().enumerate() {
                 if let Ok((_, s)) = self.add("wasapi_process_output_capture", &format!("App sound {}", i + 1), json!({ "window": window_spec("", "", exe), "priority": 2 })) {
-                    self.sound(s, *vol, rest);
+                    self.sound(s, *vol, mask(*own));
                 }
             }
         }
@@ -474,7 +485,7 @@ impl Recorder {
                     None => println!("recorder: mic \"{wanted}\" isn't connected; using the default mic"),
                 }
             }
-            self.sound(mic, vol, tracks(true, false));
+            self.sound(mic, vol, mask(cap.mic_track));
             if cap.denoise_mic {
                 let d = self.data(&json!({ "method": "rnnoise" }));
                 // SAFETY: a new filter on our mic source.
@@ -552,9 +563,11 @@ impl Recorder {
             } else {
                 (self.o.obs_encoder_set_video)(video, (self.o.obs_get_video)());
                 (self.o.obs_output_set_video_encoder)(replay, video);
-                let n = if p.separate_tracks { 2 } else { 1 };
+                let n = p.tracks.len().clamp(1, MAX_TRACKS as usize);
                 for i in 0..n {
-                    let a = (self.o.obs_audio_encoder_create)(c("ffmpeg_aac").as_ptr(), c(&format!("Track {}", i + 1)).as_ptr(), aac, i, std::ptr::null_mut());
+                    // The encoder's name becomes the track's name in the file.
+                    let name = p.tracks.get(i).filter(|t| !t.is_empty()).cloned().unwrap_or_else(|| format!("Track {}", i + 1));
+                    let a = (self.o.obs_audio_encoder_create)(c("ffmpeg_aac").as_ptr(), c(&name).as_ptr(), aac, i, std::ptr::null_mut());
                     if !a.is_null() {
                         (self.o.obs_encoder_set_audio)(a, (self.o.obs_get_audio)());
                         (self.o.obs_output_set_audio_encoder)(replay, a, i);
@@ -859,11 +872,20 @@ mod tests {
         let v = json!({
             "source": { "Screen": { "origin": [0, 0], "game": ["VALORANT-Win64-Shipping.exe", "UnrealWindow"] } },
             "size": [1920, 1080], "out_size": [1920, 1080], "fps": 144, "game_audio": 1.0, "desktop_audio": false,
-            "apps": [["Discord.exe", 0.5]], "mic": null, "mic_device": "default", "denoise_mic": false, "separate_tracks": false
+            "apps": [["Discord.exe", 0.5, 3]], "mic": null, "mic_device": "default", "denoise_mic": false, "game_track": 2, "mic_track": 0
         });
         let cap: Capture = serde_json::from_value(v).unwrap();
         assert_eq!(cap.source, Source::Screen { origin: (0, 0), game: Some(("VALORANT-Win64-Shipping.exe".into(), "UnrealWindow".into())) });
-        assert_eq!(cap.apps, vec![("Discord.exe".to_string(), 0.5)]);
+        assert_eq!(cap.apps, vec![("Discord.exe".to_string(), 0.5, 3)]);
+        assert_eq!((cap.game_track, cap.mic_track), (2, 0));
+    }
+
+    #[test]
+    fn each_source_is_on_track_1_and_its_own() {
+        assert_eq!(mask(0), 0b1);
+        assert_eq!(mask(2), 0b11);
+        assert_eq!(mask(6), 0b100001);
+        assert_eq!(mask(7), 0b1, "no 7th track");
     }
 
     #[test]

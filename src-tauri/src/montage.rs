@@ -29,6 +29,17 @@ pub struct EditClip {
     /// 0..2 (1 = as recorded).
     pub volume: f64,
     pub speed: f64,
+    /// The clip's own source tracks (game, mic, Discord...) and their
+    /// volumes; empty to use track 1 (everything) as it is.
+    #[serde(default)]
+    pub sources: Vec<SourceVolume>,
+}
+
+/// One of a clip's source tracks: its audio stream index and volume (0..2).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SourceVolume {
+    pub index: usize,
+    pub volume: f64,
 }
 
 /// An audio file on an audio track.
@@ -62,6 +73,14 @@ pub struct ClipIn {
     pub volume: f64,
     pub speed: f64,
     pub has_audio: bool,
+    /// See `EditClip::sources`.
+    pub sources: Vec<SourceVolume>,
+}
+
+/// Whether a clip's sound is mixed from its source tracks: only when one
+/// was turned up or down (track 1 already has them all at 100%).
+fn mixes_sources(c: &ClipIn) -> bool {
+    c.has_audio && c.sources.iter().any(|s| (s.volume - 1.0).abs() > 1e-3)
 }
 
 pub struct AudioIn {
@@ -182,7 +201,20 @@ pub fn export_args(clips: &[ClipIn], audio: &[AudioIn], size: (u32, u32), enc: V
         g.push(format!(
             "[{i}:v:0]setpts=(PTS-STARTPTS)/{s},fps={FPS},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{i}]"
         ));
-        if c.has_audio {
+        if mixes_sources(c) {
+            // Each source at its own volume, mixed back into one.
+            let mut ins = String::new();
+            for (k, src) in c.sources.iter().enumerate() {
+                g.push(format!("[{i}:a:{}]volume={},{AFORMAT}[s{i}_{k}]", src.index, vol(src.volume)));
+                ins.push_str(&format!("[s{i}_{k}]"));
+            }
+            g.push(format!(
+                "{ins}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,asetpts=PTS-STARTPTS,{}volume={},{AFORMAT}[a{i}]",
+                c.sources.len(),
+                tempo(s),
+                vol(c.volume)
+            ));
+        } else if c.has_audio {
             g.push(format!("[{i}:a:0]asetpts=PTS-STARTPTS,{}volume={},{AFORMAT}[a{i}]", tempo(s), vol(c.volume)));
         } else {
             g.push(format!("anullsrc=r=48000:cl=stereo,atrim=duration={},{AFORMAT}[a{i}]", secs(clip_length(c))));
@@ -231,7 +263,20 @@ mod tests {
     use super::*;
 
     fn clip(file: &str, start: f64, end: f64, speed: f64, has_audio: bool) -> ClipIn {
-        ClipIn { file: PathBuf::from(file), at: 0.0, start, end, volume: 1.0, speed, has_audio }
+        ClipIn { file: PathBuf::from(file), at: 0.0, start, end, volume: 1.0, speed, has_audio, sources: Vec::new() }
+    }
+
+    #[test]
+    fn mixes_a_clips_sources_only_when_one_was_changed() {
+        let mut c = clip("a.mp4", 0.0, 4.0, 1.0, true);
+        c.sources = vec![SourceVolume { index: 1, volume: 1.0 }, SourceVolume { index: 2, volume: 1.0 }];
+        let same = export_args(&[c], &[], (1920, 1080), VideoEncoder::Cpu, false, Path::new("o.mp4"), false).join(" ");
+        assert!(same.contains("[0:a:0]asetpts") && !same.contains("[0:a:1]"), "all at 100%: track 1 as it is: {same}");
+        let mut c = clip("a.mp4", 0.0, 4.0, 2.0, true);
+        c.sources = vec![SourceVolume { index: 1, volume: 1.0 }, SourceVolume { index: 2, volume: 0.0 }];
+        let a = export_args(&[c], &[], (1920, 1080), VideoEncoder::Cpu, false, Path::new("o.mp4"), false).join(" ");
+        assert!(a.contains("[0:a:1]volume=1.000") && a.contains("[0:a:2]volume=0.000") && !a.contains("[0:a:0]"), "{a}");
+        assert!(a.contains("[s0_0][s0_1]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,asetpts=PTS-STARTPTS,atempo=2,volume=1.000"), "{a}");
     }
 
     #[test]
@@ -260,7 +305,7 @@ mod tests {
     #[test]
     fn checks_what_the_editor_sends() {
         let p = |clips: Vec<EditClip>, audio: Vec<EditAudio>| EditProject { name: "x".into(), clips, audio };
-        let c = |start: f64, end: f64| EditClip { path: "a.mp4".into(), at: 0.0, start, end, volume: 1.0, speed: 1.0 };
+        let c = |start: f64, end: f64| EditClip { path: "a.mp4".into(), at: 0.0, start, end, volume: 1.0, speed: 1.0, sources: Vec::new() };
         assert!(check(&p(vec![], vec![])).is_err());
         assert!(check(&p(vec![c(0.0, 5.0)], vec![])).is_ok());
         assert!(check(&p(vec![c(5.0, 5.0)], vec![])).is_err());
@@ -292,7 +337,7 @@ mod tests {
         let codec = VideoEncoder::Cpu.codec();
         let (a, b, song, out) = (dir.join("a.mp4"), dir.join("b.mp4"), dir.join("song.m4a"), dir.join("out.mp4"));
         // A clip with sound, a silent one at another size, and a song.
-        let made = run([s(&["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "4", "-vf", "format=nv12", "-c:v", codec, "-b:v", "2M", "-c:a", "aac", "-shortest"]), vec![a.to_string_lossy().into_owned()]].concat());
+        let made = run([s(&["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-map", "0:v", "-map", "1:a", "-map", "2:a", "-t", "4", "-vf", "format=nv12", "-c:v", codec, "-b:v", "2M", "-c:a", "aac", "-shortest"]), crate::tracks::names_args(&["Everything".into(), "Game".into()]), vec![a.to_string_lossy().into_owned()]].concat());
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
         let made = run([s(&["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30", "-t", "4", "-vf", "format=nv12", "-c:v", codec, "-b:v", "1M"]), vec![b.to_string_lossy().into_owned()]].concat());
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
@@ -301,11 +346,13 @@ mod tests {
         let info = |p: &Path| String::from_utf8_lossy(&run(vec!["-hide_banner".into(), "-i".into(), p.to_string_lossy().into_owned()]).stderr).into_owned();
         let (size, has_audio) = probe(&info(&a));
         assert_eq!((size, has_audio), (Some((640, 360)), true));
+        let names = crate::tracks::read_names(&info(&a));
+        assert_eq!(crate::tracks::sources(&names), vec![(1, "Game".to_string())], "{names:?}");
         assert!(!probe(&info(&b)).1);
         let clips = [
-            ClipIn { file: a.clone(), at: 0.0, start: 0.5, end: 3.5, volume: 1.0, speed: 1.0, has_audio: true },
+            ClipIn { file: a.clone(), at: 0.0, start: 0.5, end: 3.5, volume: 1.0, speed: 1.0, has_audio: true, sources: vec![SourceVolume { index: 1, volume: 0.5 }] },
             // A 1 s gap, then this one: black and silent in between.
-            ClipIn { file: b.clone(), at: 4.0, start: 0.0, end: 4.0, volume: 1.0, speed: 2.0, has_audio: false },
+            ClipIn { file: b.clone(), at: 4.0, start: 0.0, end: 4.0, volume: 1.0, speed: 2.0, has_audio: false, sources: Vec::new() },
         ];
         let audio = [AudioIn { file: song.clone(), at: 1.0, start: 0.0, end: 6.0, volume: 0.5 }];
         let done = run(export_args(&clips, &audio, size.unwrap(), VideoEncoder::Cpu, false, &out, false));
