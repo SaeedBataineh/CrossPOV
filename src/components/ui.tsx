@@ -363,15 +363,12 @@ export function PendingCard({ title, meta, children }: { title: string; meta?: s
   );
 }
 
-/** "Saved automatically", or what saving is doing right now. */
+/** Settings save by themselves, so nothing shows unless saving failed. */
 export function SaveState({ d }: { d: Draft }) {
-  const bad = d.status.startsWith("Could not");
+  if (!d.status.startsWith("Could not")) return null;
   return (
-    <span className={bad ? "save-state bad" : "save-state"} role="status">
-      {!bad && !d.saving && (
-        <Check size={14} weight="bold" color="var(--win)" aria-hidden />
-      )}
-      {d.saving || d.dirty ? "Saving…" : bad ? d.status : "Saved automatically"}
+    <span className="save-state bad" role="alert">
+      {d.status}
     </span>
   );
 }
