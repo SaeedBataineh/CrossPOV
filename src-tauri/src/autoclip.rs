@@ -36,7 +36,7 @@ const AFTER_MS: u64 = 6_000;
 /// Without VALORANT's log, a guess from the match data's start (about when
 /// the match was found). Agent select and loading make the real gap 70-130 s
 /// in competitive (median of those 7: 123 s), about 30 s without agent select.
-const GUESS_LATE_MS: u64 = 115_000;
+pub(crate) const GUESS_LATE_MS: u64 = 115_000;
 const GUESS_LATE_NO_AGENT_SELECT_MS: u64 = 30_000;
 /// Room the pieces need to start: 10 minutes at the bitrate, plus this.
 /// (It asked for 45 minutes before 1.1.8, so a nearly full drive skipped
